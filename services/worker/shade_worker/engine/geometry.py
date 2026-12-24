@@ -5,8 +5,9 @@ Normalisation to 0-1 page coordinates happens once, when blocks are built.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Iterable, Literal
+from typing import Literal
 
 from ..ir import BoundingBox
 
@@ -34,14 +35,14 @@ class Box:
     def mid_y(self) -> float:
         return (self.top + self.bottom) / 2
 
-    def contains_center(self, other: "Box", slack: float = 0.5) -> bool:
+    def contains_center(self, other: Box, slack: float = 0.5) -> bool:
         cx = (other.x0 + other.x1) / 2
         return (
             self.x0 - slack <= cx <= self.x1 + slack
             and self.top - slack <= other.mid_y <= self.bottom + slack
         )
 
-    def overlap_area(self, other: "Box") -> float:
+    def overlap_area(self, other: Box) -> float:
         width = min(self.x1, other.x1) - max(self.x0, other.x0)
         height = min(self.bottom, other.bottom) - max(self.top, other.top)
         return max(0.0, width) * max(0.0, height)

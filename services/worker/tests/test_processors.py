@@ -5,7 +5,6 @@ import json
 import pytest
 from benchmarks import corpus
 from conftest import FakeModel, envelope
-
 from shade_worker.models import JobEnvelope, ParseResult
 from shade_worker.processors import DocumentError, ProviderError, run
 from shade_worker.storage import StorageError

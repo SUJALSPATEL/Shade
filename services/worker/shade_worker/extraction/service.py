@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any, Callable, Iterator, Literal
+from typing import Any, Literal
 
+from ..engine.render import table_grid
 from ..ir import FURNITURE_TYPES, BoundingBox, DocumentChunk
 from ..llm import LLMProvider
 from ..models import CamelModel, SchemaField
-from ..engine.render import table_grid
 from .grounding import DocumentIndex, Evidence, supports
 from .schema import answer_schema
 

@@ -12,7 +12,6 @@ import pytest
 from benchmarks import corpus, score
 from reportlab.lib.pdfencrypt import StandardEncryption
 from reportlab.pdfgen import canvas
-
 from shade_worker.engine.pipeline import DocumentError, parse_pdf
 from shade_worker.engine.render import render
 

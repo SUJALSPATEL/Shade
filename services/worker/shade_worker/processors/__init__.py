@@ -4,16 +4,26 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import Callable
 
 from ..config import Settings
 from ..engine.pipeline import ENGINE_NAME, ENGINE_VERSION, DocumentError
 from ..extraction.service import extract
 from ..llm import LLMProvider, ProviderError, create_provider
 from ..models import (
-    MIME_JSON, ArtifactReport, ClassifyJobInput, ExtractJobInput, JobDocumentSummary, JobEnvelope, JobMetadata,
-    JobMetrics, ParseResult, ProcessingOutput, SchemaField, to_wire,
+    MIME_JSON,
+    ArtifactReport,
+    ClassifyJobInput,
+    ExtractJobInput,
+    JobDocumentSummary,
+    JobEnvelope,
+    JobMetadata,
+    JobMetrics,
+    ParseResult,
+    ProcessingOutput,
+    SchemaField,
+    to_wire,
 )
 from ..storage import Storage
 from .parse import load_result, parse_document

@@ -1,0 +1,11 @@
+line-length = 130
+target-version = "py310"
+
+[lint]
+select = ["E", "F", "W", "B", "I", "UP"]
+# zip() here pairs a list with its own tail on purpose.
+ignore = ["E501", "B905"]
+
+[lint.per-file-ignores]
+# These helpers are called inside the iteration that defines them.
+"services/worker/shade_worker/engine/native.py" = ["B023"]

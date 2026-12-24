@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import Callable
 
 from pydantic import ValidationError
 
@@ -13,8 +13,19 @@ from ..config import Settings
 from ..engine.pipeline import ENGINE_NAME, ENGINE_VERSION, Asset, DocumentError, parse_pdf
 from ..engine.render import render
 from ..models import (
-    MIME_JSON, MIME_MARKDOWN, STAGE_PERCENT, ArtifactReport, AssetDescriptor, DocumentDescriptor, JobDocumentSummary,
-    JobEnvelope, JobMetrics, ParseJobInput, ParseResult, ProcessorMetadata, to_wire_json,
+    MIME_JSON,
+    MIME_MARKDOWN,
+    STAGE_PERCENT,
+    ArtifactReport,
+    AssetDescriptor,
+    DocumentDescriptor,
+    JobDocumentSummary,
+    JobEnvelope,
+    JobMetrics,
+    ParseJobInput,
+    ParseResult,
+    ProcessorMetadata,
+    to_wire_json,
 )
 from ..storage import ObjectMissingError, Storage
 

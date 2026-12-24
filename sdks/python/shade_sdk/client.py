@@ -28,7 +28,7 @@ class PydanticModel(Protocol):
 
 
 #: A Pydantic model class, a JSON Schema, or a list of Shade fields.
-Schema = Union[type[PydanticModel], Mapping[str, Any], Sequence[Mapping[str, Any]]]
+Schema = type[PydanticModel] | Mapping[str, Any] | Sequence[Mapping[str, Any]]
 
 
 @dataclass(frozen=True)

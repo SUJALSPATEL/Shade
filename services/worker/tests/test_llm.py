@@ -8,7 +8,6 @@ from dataclasses import replace
 import anthropic
 import httpx2
 import pytest
-
 from shade_worker.config import Settings
 from shade_worker.llm import ProviderError, create_provider
 from shade_worker.llm.claude import ClaudeProvider

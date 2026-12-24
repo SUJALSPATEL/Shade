@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from benchmarks import corpus, score
-
 from shade_worker.engine.pipeline import parse_pdf
 
 

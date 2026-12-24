@@ -9,7 +9,6 @@ from pathlib import Path
 
 import pytest
 from conftest import FakeCallbacks, envelope, payload
-
 from shade_worker.callbacks import CallbackClient, CallbackError, LeaseLost
 from shade_worker.config import ConfigError, Settings
 from shade_worker.llm import ProviderError

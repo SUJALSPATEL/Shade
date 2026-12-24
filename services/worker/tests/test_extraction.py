@@ -3,7 +3,6 @@ from __future__ import annotations
 import pytest
 from benchmarks import corpus
 from conftest import FakeModel
-
 from shade_worker.engine.pipeline import parse_pdf
 from shade_worker.extraction.grounding import DocumentIndex, supports
 from shade_worker.extraction.schema import answer_schema

@@ -1,6 +1,9 @@
 """Print what the engine makes of one corpus document: python -m benchmarks.show simple"""
-import sys, time
+import sys
+import time
+
 from shade_worker.engine.pipeline import parse_pdf
+
 from . import corpus
 
 for name in sys.argv[1:]:

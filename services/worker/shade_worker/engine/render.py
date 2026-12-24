@@ -14,7 +14,8 @@ decoration, never by dropping content:
 from __future__ import annotations
 
 import re
-from typing import Iterable, Literal
+from collections.abc import Iterable
+from typing import Literal
 
 from ..ir import FURNITURE_TYPES, DocumentChunk, TableData
 

@@ -5,7 +5,6 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
-
 from shade_sdk import JobFailedError, Shade, ShadeError, WaitTimeoutError
 
 PDF = ("report.pdf", b"%PDF-1.7 test")

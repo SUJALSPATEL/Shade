@@ -9,7 +9,14 @@ from dataclasses import dataclass, field
 
 from ..ir import ChunkType
 from .geometry import (
-    Box, Cell, FigureRegion, FormField, PageContent, Segment, TableRegion, union,
+    Box,
+    Cell,
+    FigureRegion,
+    FormField,
+    PageContent,
+    Segment,
+    TableRegion,
+    union,
 )
 from .native import cell_text, group_rows, infer_header_rows, join_words
 

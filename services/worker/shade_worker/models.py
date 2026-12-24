@@ -7,7 +7,8 @@ them is snake_case and lives in ``ir.py``.
 
 from __future__ import annotations
 
-from typing import Any, Literal, Mapping
+from collections.abc import Mapping
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SerializeAsAny, model_validator
 from pydantic.alias_generators import to_camel
@@ -113,7 +114,7 @@ class SchemaField(CamelModel):
     #: Allowed values, for ``enum``.
     options: list[str] | None = None
     #: Children, for ``object`` and ``array<object>``.
-    fields: list["SchemaField"] | None = None
+    fields: list[SchemaField] | None = None
 
 
 class ExtractionSchema(CamelModel):

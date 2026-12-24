@@ -3,7 +3,14 @@
 from __future__ import annotations
 
 from ..ir import (
-    FURNITURE_TYPES, DocumentChunk, FormFieldData, LinkData, Section, TableCell, TableData, TextLine,
+    FURNITURE_TYPES,
+    DocumentChunk,
+    FormFieldData,
+    LinkData,
+    Section,
+    TableCell,
+    TableData,
+    TextLine,
 )
 from .geometry import Link, PageContent, TableRegion
 from .layout import Block

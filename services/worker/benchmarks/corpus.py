@@ -15,9 +15,9 @@ from __future__ import annotations
 
 import io
 import random
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from functools import lru_cache
-from typing import Callable
+from functools import cache
 
 from reportlab.lib.colors import HexColor, black, white
 from reportlab.lib.pagesizes import A4
@@ -640,6 +640,6 @@ BUILDERS: dict[str, Callable[[], Sample]] = {
 }
 
 
-@lru_cache(maxsize=None)
+@cache
 def load(name: str) -> Sample:
     return BUILDERS[name]()

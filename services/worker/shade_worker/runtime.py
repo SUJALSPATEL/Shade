@@ -19,7 +19,8 @@ import os
 import signal
 import threading
 import time
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from pydantic import ValidationError
 
@@ -40,7 +41,7 @@ Processor = Callable[[JobEnvelope, Settings, Storage, Callable[[str, int, str | 
 
 
 class _Watchdog(threading.Thread):
-    def __init__(self, runner: "JobRunner", envelope: JobEnvelope, lease_seconds: int) -> None:
+    def __init__(self, runner: JobRunner, envelope: JobEnvelope, lease_seconds: int) -> None:
         super().__init__(name="watchdog", daemon=True)
         self.lost = threading.Event()
         self._done = threading.Event()
