@@ -1,0 +1,32 @@
+{
+  "name": "@shade/cli",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The shade command: turn PDFs into Markdown and data, and serve them to agents over MCP.",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "shade": "bin/shade.js"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "esbuild src/main.ts --bundle --format=esm --platform=node --target=node20 --outfile=dist/main.js --banner:js=\"import { createRequire as nodeRequire } from 'node:module'; const require = nodeRequire(import.meta.url);\"",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "tsx --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@types/node": "^22.10.7",
+    "esbuild": "^0.28.2",
+    "fflate": "^0.8.4",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3",
+    "zod": "^4.6.7"
+  }
+}
