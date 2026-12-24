@@ -162,16 +162,16 @@ function Quickstart() {
       code: `export SHADE_BASE_URL=${origin}
 export SHADE_API_KEY=shade_…
 
-npx shade parse report.pdf
-npx shade parse documents.zip --output ./context`,
+shade parse report.pdf
+shade parse documents.zip --output ./context`,
     },
     {
       title: 'Agents (MCP)',
       code: `{
   "mcpServers": {
     "shade": {
-      "command": "npx",
-      "args": ["shade", "mcp"],
+      "command": "shade",
+      "args": ["mcp"],
       "env": { "SHADE_BASE_URL": "${origin}", "SHADE_API_KEY": "shade_…" }
     }
   }

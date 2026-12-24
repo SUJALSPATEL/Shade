@@ -24,8 +24,8 @@ Exit codes: 0 done, 1 something failed, 2 wrong usage.
 {
   "mcpServers": {
     "shade": {
-      "command": "npx",
-      "args": ["shade", "mcp"],
+      "command": "shade",
+      "args": ["mcp"],
       "env": { "SHADE_BASE_URL": "http://localhost:4000", "SHADE_API_KEY": "shade_..." }
     }
   }
