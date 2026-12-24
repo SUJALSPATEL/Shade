@@ -17,7 +17,7 @@ Input is PDF, up to 50 MB and 1,000 pages by default. Password-protected files, 
 docker compose --profile app up -d --build
 ```
 
-Open http://localhost:3000. The first build downloads about 1 GB. To check the installation: `npm install && npm run smoke`.
+Open http://localhost:3000. The first build takes a few minutes. To check the installation: `npm install && npm run smoke`.
 
 ## Develop
 
