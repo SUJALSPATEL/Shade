@@ -6,36 +6,14 @@ import {
 } from '@shade/shared';
 import { cn } from '@/lib/cn';
 
-/**
- * The pipeline, as a rail.
- *
- * A parse is not one opaque call, and the thing that makes that legible is
- * showing the itinerary rather than the vocabulary. The rail draws Parse's
- * stages and marks where Extract and Split leave it early — a Split job never
- * extracts tables, and a progress view that pretends otherwise makes every
- * Split look like a Parse that stalled two thirds of the way through.
- *
- * That divergence is the reason this is a drawing and not a bulleted list: the
- * interesting information is *where the three operations stop agreeing*, and
- * only a shared axis can show that.
- */
+/** Parse's stages in order, and what each other operation adds to them. */
 
 const PARSE = OPERATION_STAGES.PARSE;
 
-/**
- * The two operations that leave the rail early, and where.
- *
- * Derived from `OPERATION_STAGES` rather than written out by hand. The list of
- * skipped stages is precisely the thing that goes stale when a processor gains
- * a stage, and a sentence describing what a pipeline does is wrong the moment
- * the pipeline changes. Reading it off the shared constant means this section
- * cannot describe an itinerary the worker does not walk.
- */
-const DIVERGENCE = (['EXTRACT', 'SPLIT'] as const).map((operation: Operation) => ({
+const DIVERGENCE = (['EXTRACT', 'SPLIT', 'CLASSIFY'] as const).map((operation: Operation) => ({
   operation,
   label: OPERATION_LABELS[operation],
-  count: OPERATION_STAGES[operation].length,
-  skipped: PARSE.filter((stage) => !OPERATION_STAGES[operation].includes(stage)),
+  own: OPERATION_STAGES[operation].filter((stage) => !PARSE.includes(stage)),
 }));
 
 export function PipelineRail() {
@@ -88,28 +66,27 @@ export function PipelineRail() {
 
       {/* ── Where the operations diverge ───────────────────────────────────── */}
       <div className="border-t border-line px-5 py-5 sm:px-7">
-        <dl className="grid gap-4 sm:grid-cols-3">
+        <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div>
             <dt className="text-[0.8125rem] font-semibold text-ink">Parse</dt>
             <dd className="mt-1 text-[0.75rem] leading-relaxed text-ink-muted">
-              Walks all {PARSE.length} stages — the only operation that produces Markdown.
+              Runs {PARSE.length} stages and writes the Markdown and JSON the others read from.
             </dd>
           </div>
 
-          {DIVERGENCE.map(({ operation, label, count, skipped }) => (
+          {DIVERGENCE.map(({ operation, label, own }) => (
             <div key={operation}>
               <dt className="text-[0.8125rem] font-semibold text-ink">{label}</dt>
               <dd className="mt-1 text-[0.75rem] leading-relaxed text-ink-muted">
-                Runs {count} of the {PARSE.length}. Skips{' '}
-                {skipped.map((stage) => JOB_STAGE_LABELS[stage].toLowerCase()).join(', ')}.
+                {own.length ? `Adds: ${own.map((stage) => JOB_STAGE_LABELS[stage].toLowerCase()).join(', ')}.` : null}
               </dd>
             </div>
           ))}
         </dl>
 
         <p className="mt-5 border-t border-line pt-5 text-[0.75rem] leading-relaxed text-ink-faint">
-          Skipped stages are reported as skipped, not as stalled. A failure lands on the stage that
-          caused it, and the artifact written before it is still there.
+          A document is only parsed once. After that, the other operations start from the stored result, and a
+          failed job names the stage it stopped at.
         </p>
       </div>
     </div>

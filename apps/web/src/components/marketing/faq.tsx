@@ -17,15 +17,15 @@ import { cn } from '@/lib/cn';
 const QUESTIONS = [
   {
     q: 'How is this different from OCR plus an LLM?',
-    a: 'OCR returns a stream of text with the page geometry thrown away, and an LLM asked to reconstruct structure from it is guessing. Shade keeps the geometry: it detects regions, classifies each one, and builds the Markdown and JSON from those regions. Every value in the output can be traced back to a rectangle on a page, which is what makes the result checkable instead of merely plausible.',
+    a: 'OCR gives you text without the layout, and a model asked to rebuild the layout is guessing. Shade keeps the position of every block, works out what each one is, and builds the Markdown and JSON from that. Everything in the output leads back to a place on a page, so you can check it.',
   },
   {
     q: 'What happens to the PDF I upload?',
-    a: 'It is processed and then discarded. The PDF is never stored as a permanent record — what persists is the Markdown, the typed JSON and the chunks, which is the part with any downstream value. That keeps the storage footprint proportional to the text a document contains rather than to the size of the scan it arrived in.',
+    a: 'It is deleted as soon as it has been processed. If processing fails it is kept for an hour so you can retry, and an upload you never process is deleted after a day. What stays is the result: Markdown, JSON, the figures and an image of each page. Deleting the document removes those too.',
   },
   {
     q: 'Which formats can it read?',
-    a: 'PDF is the first format and the one the current pipeline is built around, including scanned documents. The processing contract is format-agnostic — a document goes in, regions and structure come out — so additional formats are additions to the pipeline rather than changes to the product around it.',
+    a: 'PDF, up to 50 MB. Text in the file is read directly, and scanned pages go through OCR, which works best on clean printed text in Latin scripts. Password-protected files, handwriting, and Word or Excel files are not supported yet.',
   },
   {
     q: 'What does the Markdown actually preserve?',
@@ -33,11 +33,11 @@ const QUESTIONS = [
   },
   {
     q: 'Do I need an account?',
-    a: 'Not for your first document. The workspace opens without one, and the first parse is metered server-side rather than by a flag in your browser, so clearing storage does not reset it. An account is what turns the result into something you keep: projects, history, and results you can return to after the PDF itself is gone.',
+    a: 'Not for your first document. An account lets you process more, organise documents into projects, save extraction schemas and create API keys. The document you started with moves into it.',
   },
   {
     q: 'Where does processing actually run?',
-    a: 'In a separate service from the API, and deliberately so. The API handles identity, ownership and job state and never opens a document; the processor reads documents and holds no database credentials. Either can be replaced without touching the other, and neither can quietly acquire the other’s responsibilities.',
+    a: 'In a worker that is separate from the API. The API handles accounts, ownership and jobs, and never opens a document. The worker reads documents and has no access to the database.',
   },
 ] as const;
 

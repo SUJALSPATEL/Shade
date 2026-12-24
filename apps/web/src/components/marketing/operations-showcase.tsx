@@ -21,8 +21,8 @@ const DETAIL: Record<Operation, { points: string[]; href: string; cta: string }>
   PARSE: {
     points: [
       'Headings, lists, tables and captions rebuilt as Markdown',
-      'A typed JSON tree of sections, tables and assets',
-      'Every region with its page, bounding box and confidence',
+      'JSON with sections, table cells, figures and form fields',
+      'Every block with its page and exact position',
     ],
     href: '/parse',
     cta: 'Open Parse',
@@ -30,20 +30,29 @@ const DETAIL: Record<Operation, { points: string[]; href: string; cta: string }>
   EXTRACT: {
     points: [
       'You declare the schema; every field comes back typed',
-      'Values carry a confidence and the chunks that support them',
-      'A field that is not in the document returns null — never a guess',
+      'Each value quotes the passage it came from, checked against the document',
+      'A value whose passage cannot be found is withheld, not guessed',
     ],
     href: '/parse',
     cta: 'Open Extract',
   },
   SPLIT: {
     points: [
-      'Ask a question in a sentence; get the passages that answer it',
-      'Every match explains why it matched and where it came from',
-      'The same retrieval that will back agent tool calls',
+      'Describe what you need; get the passages that mention it',
+      'Each match shows the words it matched and the section it is in',
+      'Answers in milliseconds, with no model involved',
     ],
     href: '/parse',
     cta: 'Open Split',
+  },
+  CLASSIFY: {
+    points: [
+      'You name the classes and what belongs in each',
+      'The answer is always one of yours, or none',
+      'It quotes the passage that decided it',
+    ],
+    href: '/parse',
+    cta: 'Open Classify',
   },
 };
 
@@ -54,7 +63,7 @@ export function OperationsShowcase() {
   return (
     <div className="panel overflow-hidden">
       <div className="grid lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]">
-        {/* ── The three operations ─────────────────────────────────────────── */}
+        {/* ── The operations ─────────────────────────────────────────── */}
         <div
           className="flex flex-col border-line p-2 lg:border-r"
           role="tablist"
@@ -149,6 +158,7 @@ export function OperationsShowcase() {
             {active === 'PARSE' ? <ParseVisual /> : null}
             {active === 'EXTRACT' ? <ExtractVisual /> : null}
             {active === 'SPLIT' ? <SplitVisual /> : null}
+            {active === 'CLASSIFY' ? <ClassifyVisual /> : null}
           </div>
         </div>
       </div>
@@ -160,10 +170,10 @@ export function OperationsShowcase() {
 
 function ParseVisual() {
   const regions = [
-    { type: 'heading', label: 'Q3 Annual Report', page: 1, box: '72, 88, 451×24' },
-    { type: 'table', label: 'Financial summary', page: 1, box: '72, 268, 451×96' },
-    { type: 'figure', label: 'Figure 1 — Revenue', page: 2, box: '96, 142, 402×188' },
-    { type: 'paragraph', label: 'Outlook and risks', page: 3, box: '72, 96, 451×162' },
+    { type: 'heading', label: 'Q3 Annual Report', page: 1, box: 'x 0.12  y 0.10  w 0.74  h 0.03' },
+    { type: 'table', label: 'Financial summary', page: 1, box: 'x 0.12  y 0.32  w 0.74  h 0.11' },
+    { type: 'figure', label: 'Figure 1 — Revenue', page: 2, box: 'x 0.16  y 0.17  w 0.66  h 0.22' },
+    { type: 'paragraph', label: 'Outlook and risks', page: 3, box: 'x 0.12  y 0.11  w 0.74  h 0.19' },
   ];
 
   return (
@@ -204,9 +214,9 @@ function ParseVisual() {
             {'\n\n'}
             <span className="text-ink-faint">| Quarter | Revenue | Growth |</span>
             {'\n'}
-            <span className="text-ink-faint">| ------- | ------: | -----: |</span>
+            <span className="text-ink-faint">| --- | ---: | ---: |</span>
             {'\n'}
-            <span className="text-ink-faint">| Q1      |   12.4M |   8.1% |</span>
+            <span className="text-ink-faint">| Q1 | 12.4M | 8.1% |</span>
             {'\n\n'}
             <span className="text-ink-faint italic">{'<!-- page: 2 -->'}</span>
           </code>
@@ -220,11 +230,11 @@ function ParseVisual() {
 
 function ExtractVisual() {
   const fields = [
-    { name: 'institution_name', value: 'Northgate University', confidence: 0.99 },
-    { name: 'degree_program', value: 'BSc Computer Science', confidence: 0.97 },
-    { name: 'location', value: 'Edinburgh, UK', confidence: 0.94 },
-    { name: 'start_date', value: '2019-09-01', confidence: 0.91 },
-    { name: 'end_date', value: null, confidence: 0 },
+    { name: 'institution_name', value: 'Northgate University', page: 1, status: 'Verified' },
+    { name: 'degree_program', value: 'BSc Computer Science', page: 1, status: 'Verified' },
+    { name: 'location', value: 'Edinburgh, UK', page: 2, status: 'Verified' },
+    { name: 'start_date', value: '2019-09-01', page: 2, status: 'Inferred' },
+    { name: 'end_date', value: null, page: null, status: 'Not found' },
   ];
 
   return (
@@ -234,7 +244,7 @@ function ExtractVisual() {
           education
         </span>
         <span className="font-mono text-[0.625rem] text-ink-faint">
-          5 fields · 4 resolved
+          5 fields · 4 found
         </span>
       </div>
 
@@ -258,33 +268,14 @@ function ExtractVisual() {
               </span>
             )}
 
-            <ConfidenceBar value={field.confidence} />
+            <span className="w-24 shrink-0 text-right font-mono text-[0.625rem] text-ink-muted">
+              {field.page ? `p${field.page} ` : ''}
+              {field.status}
+            </span>
           </li>
         ))}
       </ul>
     </div>
-  );
-}
-
-function ConfidenceBar({ value }: { value: number }) {
-  if (value === 0) {
-    return <span className="w-16 shrink-0 text-right font-mono text-[0.625rem] text-ink-faint">—</span>;
-  }
-
-  const tone = value >= 0.95 ? 'bg-positive' : value >= 0.9 ? 'bg-warning' : 'bg-danger';
-
-  return (
-    <span className="flex w-16 shrink-0 items-center justify-end gap-2">
-      <span className="h-1 w-6 overflow-hidden rounded-full bg-line-strong" aria-hidden="true">
-        <span
-          className={cn('block h-full rounded-full', tone)}
-          style={{ width: `${value * 100}%` }}
-        />
-      </span>
-      <span className="font-mono text-[0.625rem] tabular-nums text-ink-muted">
-        {value.toFixed(2)}
-      </span>
-    </span>
   );
 }
 
@@ -294,17 +285,17 @@ function SplitVisual() {
   const matches = [
     {
       page: 7,
-      score: 0.94,
+      path: '9 Term › 9.2 Termination',
       text: 'Either party may terminate this agreement on ninety (90) days written notice to the other party.',
     },
     {
       page: 7,
-      score: 0.88,
+      path: '9 Term › 9.3 Termination for cause',
       text: 'Termination for cause is effective immediately upon written notice describing the material breach.',
     },
     {
       page: 12,
-      score: 0.71,
+      path: '12 Effect of termination',
       text: 'Upon termination, all licences granted under this agreement shall immediately cease.',
     },
   ];
@@ -313,9 +304,9 @@ function SplitVisual() {
     <div className="space-y-3">
       <div className="panel flex items-center gap-3 px-4 py-3">
         <SearchIcon />
-        <span className="text-[0.8125rem] text-ink">Find clauses related to termination.</span>
+        <span className="text-[0.8125rem] text-ink">termination notice</span>
         <span className="ml-auto shrink-0 font-mono text-[0.625rem] text-ink-faint">
-          3 of 214 chunks
+          3 passages
         </span>
       </div>
 
@@ -323,21 +314,9 @@ function SplitVisual() {
         {matches.map((match, index) => (
           <li key={index} className="panel px-4 py-3">
             <div className="flex items-center gap-3">
-              <span className="font-mono text-[0.625rem] text-ink-faint">
-                chk_{String(index + 1).padStart(3, '0')}
-              </span>
+              <span className="font-mono text-[0.625rem] text-ink-faint">{index + 1}</span>
               <span className="font-mono text-[0.625rem] text-ink-faint">p.{match.page}</span>
-              <span className="ml-auto flex items-center gap-2">
-                <span className="h-1 w-16 overflow-hidden rounded-full bg-line-strong" aria-hidden="true">
-                  <span
-                    className="block h-full rounded-full bg-accent-bright"
-                    style={{ width: `${match.score * 100}%` }}
-                  />
-                </span>
-                <span className="font-mono text-[0.625rem] tabular-nums text-accent-bright">
-                  {match.score.toFixed(2)}
-                </span>
-              </span>
+              <span className="ml-auto truncate text-[0.6875rem] text-ink-muted">{match.path}</span>
             </div>
             <p className="mt-2 text-[0.8125rem] leading-relaxed text-ink-muted">{match.text}</p>
           </li>
@@ -348,6 +327,20 @@ function SplitVisual() {
 }
 
 /* ── Shared bits ─────────────────────────────────────────────────────────── */
+
+function ClassifyVisual() {
+  return (
+    <div className="panel px-5 py-5">
+      <p className="font-serif text-xl font-semibold text-ink">Lease agreement</p>
+      <p className="mt-2 text-[0.8125rem] leading-relaxed text-ink-muted">
+        “The Landlord lets and the Tenant takes the Premises for the Term set out in Schedule 1.”
+      </p>
+      <p className="mt-3 font-mono text-[0.625rem] text-ink-faint">
+        p1 · chosen from lease agreement, invoice, insurance policy
+      </p>
+    </div>
+  );
+}
 
 function PanelLabel({ children }: { children: React.ReactNode }) {
   return (
@@ -385,6 +378,14 @@ function OperationIcon({ operation, active }: { operation: Operation; active: bo
             <rect x="2.5" y="3" width="11" height="10" rx="2" stroke="currentColor" strokeWidth="1.4" />
             <path d="M6 6.5h4M6 9.5h2.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
           </>
+        ) : null}
+        {operation === 'CLASSIFY' ? (
+          <path
+            d="M2.5 3.5h4.2l6.3 6.3-4.2 4.2-6.3-6.3V3.5Z"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinejoin="round"
+          />
         ) : null}
         {operation === 'SPLIT' ? (
           <>

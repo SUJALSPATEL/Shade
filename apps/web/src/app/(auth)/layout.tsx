@@ -59,7 +59,7 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
         </div>
 
         <p className="relative text-xs text-ink-faint">
-          Structured Harvest · Agentic Document Extraction
+          Semantic Handling · Agentic Document Extraction
         </p>
       </aside>
 

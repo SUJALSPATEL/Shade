@@ -52,7 +52,7 @@ export function HeroPreview() {
       </div>
 
       {/* The one floating element. It restates the product's central claim —
-          every region comes back with a type, a page and a confidence — and it
+          every block comes back with an id, a type and a page — and it
           is placed over the seam between the two panes, which is where the eye
           already is. */}
       <div className="pointer-events-none absolute -bottom-5 left-1/2 hidden -translate-x-1/2 sm:block">
@@ -64,8 +64,6 @@ export function HeroPreview() {
             table
             <span className="mx-1.5 text-ink-faint">·</span>
             page 1
-            <span className="mx-1.5 text-ink-faint">·</span>
-            <span className="text-positive">0.98</span>
           </span>
         </div>
       </div>
@@ -177,9 +175,6 @@ function DocumentPane() {
             </table>
           </Region>
 
-          {/* paragraph, undetected-looking on purpose: the tail of a page is
-              where a layout model is most likely to be unsure, and showing one
-              region at lower confidence is more honest than five at 0.99. */}
           <Region label="caption" tone="caption">
             <div className="space-y-1.5" aria-hidden="true">
               <Bar w="88%" />
@@ -306,20 +301,20 @@ function MarkdownSample() {
           <Tok tone="dim">| Quarter | Revenue | Growth |</Tok>
         </Line>
         <Line n={8}>
-          <Tok tone="dim">| ------- | ------: | -----: |</Tok>
+          <Tok tone="dim">| --- | ---: | ---: |</Tok>
         </Line>
         <Line n={9}>
-          <Tok tone="dim">| Q1      |   12.4M |   8.1% |</Tok>
+          <Tok tone="dim">| Q1 | 12.4M | 8.1% |</Tok>
         </Line>
         <Line n={10}>
-          <Tok tone="dim">| Q2      |   14.9M |  20.2% |</Tok>
+          <Tok tone="dim">| Q2 | 14.9M | 20.2% |</Tok>
         </Line>
         <Line n={11}>
-          <Tok tone="dim">| Q3      |   18.2M |  22.1% |</Tok>
+          <Tok tone="dim">| Q3 | 18.2M | 22.1% |</Tok>
         </Line>
         <Line n={12}> </Line>
         <Line n={13}>
-          <Tok tone="link">![Figure 1](/assets/fig-01.png)</Tok>
+          <Tok tone="link">![Figure 1](assets/p1_img1.png)</Tok>
         </Line>
         <Line n={14}> </Line>
         <Line n={15}>
@@ -371,18 +366,18 @@ function JsonSample() {
         </Line>
         <Line n={12}>
           {'        '}
-          <Tok tone="key">&quot;x&quot;</Tok>: <Tok tone="num">72.0</Tok>, <Tok tone="key">&quot;y&quot;</Tok>:{' '}
-          <Tok tone="num">268.5</Tok>,
+          <Tok tone="key">&quot;x&quot;</Tok>: <Tok tone="num">0.12</Tok>, <Tok tone="key">&quot;y&quot;</Tok>:{' '}
+          <Tok tone="num">0.32</Tok>,
         </Line>
         <Line n={13}>
           {'        '}
-          <Tok tone="key">&quot;width&quot;</Tok>: <Tok tone="num">451.0</Tok>, <Tok tone="key">&quot;height&quot;</Tok>:{' '}
-          <Tok tone="num">96.0</Tok>
+          <Tok tone="key">&quot;width&quot;</Tok>: <Tok tone="num">0.74</Tok>, <Tok tone="key">&quot;height&quot;</Tok>:{' '}
+          <Tok tone="num">0.11</Tok>
         </Line>
         <Line n={14}>{'      },'}</Line>
         <Line n={15}>
           {'      '}
-          <Tok tone="key">&quot;confidence&quot;</Tok>: <Tok tone="num">0.98</Tok>
+          <Tok tone="key">&quot;reading_order&quot;</Tok>: <Tok tone="num">4</Tok>
         </Line>
         <Line n={16}>{'    }'}</Line>
         <Line n={17}>{'  ]'}</Line>

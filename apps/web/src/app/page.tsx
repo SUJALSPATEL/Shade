@@ -37,7 +37,7 @@ export default function LandingPage() {
         <Section
           id="operations"
           eyebrow="Three operations"
-          title="One document, three questions"
+          title="One document, four questions"
           description="The same uploaded file is read once and can be asked for structure, for values, or for evidence. None of them re-uploads anything."
         >
           <OperationsShowcase />
@@ -113,47 +113,40 @@ export default function LandingPage() {
 
             <OutputPanel
               title="JSON"
-              caption="The same document as a typed tree: sections, tables, assets, and every region with its geometry."
+              caption="The same document as data: sections, table cells, and every block with its position. Shortened here."
               tone="code"
             >
               <pre className="overflow-x-auto font-mono text-[0.6875rem] leading-[1.7]">
                 <code>{`{
   "document": {
     "filename": "q3-annual-report.pdf",
-    "pageCount": 14,
-    "pageCountSource": "detected"
+    "pageCount": 14
   },
   "sections": [
     {
-      "id": "sec_01",
+      "section_id": "s2",
+      "title": "Financial summary",
       "level": 2,
-      "heading": "Financial summary",
-      "page_number": 1,
-      "table_refs": ["tbl_01"]
-    }
-  ],
-  "tables": [
-    {
-      "id": "tbl_01",
-      "headers": ["Quarter", "Revenue", "Growth"],
-      "rows": [
-        ["Q1", "12.4 M", "8.1%"],
-        ["Q2", "14.9 M", "20.2%"],
-        ["Q3", "18.2 M", "22.1%"]
-      ],
-      "align": ["left", "right", "right"]
+      "page_start": 1,
+      "page_end": 1
     }
   ],
   "chunks": [
     {
-      "chunk_id": "chk_004",
+      "chunk_id": "p1_b4",
       "type": "table",
       "page_number": 1,
       "bounding_box": {
-        "x": 72.0, "y": 268.5,
-        "width": 451.0, "height": 96.0
+        "x": 0.12, "y": 0.32,
+        "width": 0.74, "height": 0.11
       },
-      "confidence": 0.98
+      "table": {
+        "rows": 4, "cols": 3, "header_rows": 1,
+        "cells": [
+          { "row": 0, "col": 0, "text": "Quarter" },
+          { "row": 0, "col": 1, "text": "Revenue" }
+        ]
+      }
     }
   ]
 }`}</code>
@@ -209,9 +202,8 @@ export default function LandingPage() {
           </div>
 
           <p className="mt-6 max-w-3xl text-[0.8125rem] leading-relaxed text-ink-faint">
-            Bytes never enter PostgreSQL. The database holds identity, ownership, job state and the
-            processed output; the documents themselves live in the plane built for them and are
-            discarded once they have been read.
+            The database holds accounts, ownership and job state. Files and results live in object storage,
+            and the uploaded document is deleted once it has been read.
           </p>
         </Section>
 
@@ -252,7 +244,7 @@ function Hero() {
             <span className="inline-flex items-center gap-2 rounded-full border border-line bg-surface/80 px-3 py-1 backdrop-blur sm:px-3.5 sm:py-1.5">
               <span className="flex size-1.5 rounded-full bg-positive" aria-hidden="true" />
               <span className="font-mono text-[0.6875rem] text-ink-muted sm:hidden">
-                Parse · Extract · Split
+                Parse · Extract · Split · Classify
               </span>
               <Backronym className="hidden sm:flex" />
             </span>
@@ -422,7 +414,7 @@ const PRINCIPLES: { icon: 'trace' | 'structure' | 'null'; title: string; body: s
   {
     icon: 'null',
     title: 'Nothing is invented',
-    body: 'A field the document does not answer comes back null rather than as a plausible guess. That one property is what makes the output safe to hand to an agent.',
+    body: 'A field the document does not answer comes back empty. A value whose quoted passage is not in the document is withheld, so a wrong answer is not dressed up as a right one.',
   },
 ];
 
@@ -430,7 +422,7 @@ const PLANES: { name: string; detail: string }[] = [
   { name: 'Web', detail: 'Next.js. Renders, uploads, polls. Never parses.' },
   { name: 'API', detail: 'Node. Auth, ownership, quotas, job state. Never reads a PDF.' },
   { name: 'Worker', detail: 'Python. Consumes jobs, writes artifacts. Never serves a request.' },
-  { name: 'Storage', detail: 'PDFs and artifacts by key. Bytes never enter PostgreSQL.' },
+  { name: 'Storage', detail: 'Object storage for results. Uploads are deleted after processing.' },
 ];
 
 /* ── Small components ────────────────────────────────────────────────────── */

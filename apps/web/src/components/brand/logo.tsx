@@ -1,12 +1,11 @@
+import { useId } from 'react';
 import { cn } from '@/lib/cn';
 
 /**
  * The Shade mark.
  *
- * The name resolves as **S**tructured **H**arvest · **A**gentic **D**ocument
- * **E**xtraction — five letters, five words, and the two halves of the product:
- * the part that reads a document, and the part that hands the result to an
- * agent.
+ * The name stands for **S**emantic **H**andling, **A**gentic **D**ocument
+ * **E**xtraction.
  *
  * The mark is a shop awning: a striped canopy that curves over the top, breaks
  * on a bright gap, and finishes in a row of scallops. It is the name taken
@@ -87,11 +86,10 @@ export function LogoMark({
    * the app's off-white canvas and one that only works on the one background it
    * was drawn against.
    *
-   * The id is static rather than unique per instance. Every instance defines the
-   * byte-identical mask, so a second copy in the document resolving to the first
-   * one's definition renders the same pixels; `useId` would buy nothing and
-   * would force this component to be a client component.
+   * The id is unique per instance: with a shared one, every logo uses the first
+   * definition in the page, and loses its shape when that copy is hidden.
    */
+  const mask = useId();
   return (
     <svg
       width={size}
@@ -103,7 +101,7 @@ export function LogoMark({
       aria-label="Shade"
     >
       <defs>
-        <mask id="shade-awning" maskUnits="userSpaceOnUse" x="0" y="0" width="32" height="32">
+        <mask id={mask} maskUnits="userSpaceOnUse" x="0" y="0" width="32" height="32">
           <path d={AWNING.dome} fill="#fff" />
           {AWNING.stripes.map((stripe) => (
             <path key={`s${stripe.cx}`} d={AWNING.scallop(stripe.cx)} fill="#fff" />
@@ -111,7 +109,7 @@ export function LogoMark({
         </mask>
       </defs>
 
-      <g mask="url(#shade-awning)">
+      <g mask={`url(#${mask})`}>
         {AWNING.stripes.map((stripe) => (
           <rect
             key={`b${stripe.cx}`}
@@ -189,10 +187,10 @@ export function Backronym({ className }: { className?: string }) {
   return (
     <div className={cn('flex flex-wrap items-baseline gap-x-2 gap-y-1 font-mono text-xs', className)}>
       <span className="text-ink">
-        <span className="text-accent-bright">S</span>tructured
+        <span className="text-accent-bright">S</span>emantic
       </span>
       <span className="text-ink">
-        <span className="text-accent-bright">H</span>arvest
+        <span className="text-accent-bright">H</span>andling
       </span>
       <span className="text-ink-faint">·</span>
       <span className="text-ink-muted">

@@ -171,7 +171,7 @@ function AnnouncementBar() {
           aria-hidden="true"
         />
         <p className="text-center text-[0.75rem] text-accent-deep">
-          <span className="font-semibold">Parse, Extract and Split are live.</span>{' '}
+          <span className="font-semibold">Parse, Extract, Split and Classify in one workspace.</span>{' '}
           <Link
             href="/parse"
             className="underline decoration-accent-deep/40 underline-offset-2 transition-colors hover:decoration-accent-deep"
