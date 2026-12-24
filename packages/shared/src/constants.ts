@@ -9,19 +9,21 @@
 
 /* ── Processing operations ───────────────────────────────────────────────── */
 
-export const OPERATIONS = ['PARSE', 'EXTRACT', 'SPLIT'] as const;
+export const OPERATIONS = ['PARSE', 'EXTRACT', 'SPLIT', 'CLASSIFY'] as const;
 export type Operation = (typeof OPERATIONS)[number];
 
 export const OPERATION_LABELS: Record<Operation, string> = {
   PARSE: 'Parse',
   EXTRACT: 'Extract',
   SPLIT: 'Split',
+  CLASSIFY: 'Classify',
 };
 
 export const OPERATION_BLURBS: Record<Operation, string> = {
   PARSE: 'Convert a document into clean Markdown and structured JSON.',
   EXTRACT: 'Pull a typed schema out of a document, field by field.',
-  SPLIT: 'Retrieve the passages that answer a question.',
+  SPLIT: 'Find the passages that match a plain-language description.',
+  CLASSIFY: 'Decide which of your classes a document belongs to.',
 };
 
 /* ── Job lifecycle ───────────────────────────────────────────────────────── */
@@ -56,12 +58,12 @@ export const JOB_STAGES = [
   'FETCHING',
   'PARSING',
   'LAYOUT',
-  'TEXT',
-  'TABLES',
   'IMAGES',
   'STRUCTURE',
   'MARKDOWN',
-  'JSON',
+  'EXTRACTING',
+  'VALIDATING',
+  'SEARCHING',
   'PERSISTING',
   'DONE',
 ] as const;
@@ -70,60 +72,29 @@ export type JobStage = (typeof JOB_STAGES)[number];
 export const JOB_STAGE_LABELS: Record<JobStage, string> = {
   ACCEPTED: 'Accepted',
   FETCHING: 'Fetching document',
-  PARSING: 'Reading PDF',
+  PARSING: 'Reading pages',
   LAYOUT: 'Understanding layout',
-  TEXT: 'Extracting text',
-  TABLES: 'Extracting tables',
-  IMAGES: 'Extracting images',
-  STRUCTURE: 'Detecting structure',
-  MARKDOWN: 'Generating Markdown',
-  JSON: 'Generating JSON',
-  PERSISTING: 'Saving artifacts',
+  IMAGES: 'Saving figures',
+  STRUCTURE: 'Building sections',
+  MARKDOWN: 'Writing Markdown',
+  EXTRACTING: 'Reading values',
+  VALIDATING: 'Checking sources',
+  SEARCHING: 'Searching passages',
+  PERSISTING: 'Saving results',
   DONE: 'Done',
 };
 
-/**
- * The stages each operation actually visits, in order.
- *
- * A Split job never extracts tables and never renders Markdown, so a UI that
- * renders `JOB_STAGES` as a checklist makes every Split look like a Parse that
- * stalled two thirds of the way through. This is the list a progress view
- * should draw; the full `JOB_STAGES` is the vocabulary, not the itinerary.
- *
- * The Python worker emits exactly these sequences — see the `ctx.stage(...)`
- * calls in `services/worker/shade_worker/processors/`. If a processor gains a
- * stage, this map changes in the same commit.
- */
-export const OPERATION_STAGES: Record<Operation, readonly JobStage[]> = {
-  PARSE: [
-    'ACCEPTED',
-    'FETCHING',
-    'PARSING',
-    'LAYOUT',
-    'TEXT',
-    'TABLES',
-    'IMAGES',
-    'STRUCTURE',
-    'MARKDOWN',
-    'JSON',
-    'PERSISTING',
-    'DONE',
-  ],
-  EXTRACT: [
-    'ACCEPTED',
-    'FETCHING',
-    'PARSING',
-    'LAYOUT',
-    'TEXT',
-    'STRUCTURE',
-    'JSON',
-    'PERSISTING',
-    'DONE',
-  ],
-  SPLIT: ['ACCEPTED', 'FETCHING', 'PARSING', 'TEXT', 'STRUCTURE', 'JSON', 'PERSISTING', 'DONE'],
-};
+const PARSE_STAGES: readonly JobStage[] = [
+  'ACCEPTED', 'FETCHING', 'PARSING', 'LAYOUT', 'IMAGES', 'STRUCTURE', 'MARKDOWN',
+];
 
-/* ── Documents ───────────────────────────────────────────────────────────── */
+/** Stages an operation can pass through. Work on a parsed document skips the parse. */
+export const OPERATION_STAGES: Record<Operation, readonly JobStage[]> = {
+  PARSE: [...PARSE_STAGES, 'PERSISTING', 'DONE'],
+  EXTRACT: [...PARSE_STAGES, 'EXTRACTING', 'PERSISTING', 'DONE'],
+  SPLIT: [...PARSE_STAGES, 'SEARCHING', 'PERSISTING', 'DONE'],
+  CLASSIFY: [...PARSE_STAGES, 'EXTRACTING', 'PERSISTING', 'DONE'],
+};
 
 export const DOCUMENT_STATUSES = [
   'UPLOADING',
@@ -137,7 +108,7 @@ export type DocumentStatus = (typeof DOCUMENT_STATUSES)[number];
 
 /* ── Artifacts ───────────────────────────────────────────────────────────── */
 
-export const ARTIFACT_TYPES = ['MARKDOWN', 'JSON', 'ASSET'] as const;
+export const ARTIFACT_TYPES = ['MARKDOWN', 'JSON', 'ASSET', 'PAGE_IMAGE'] as const;
 export type ArtifactType = (typeof ARTIFACT_TYPES)[number];
 
 /* ── Chunks ──────────────────────────────────────────────────────────────── */
@@ -154,7 +125,8 @@ export const CHUNK_TYPES = [
   'table',
   'figure',
   'caption',
-  'formula',
+  'footnote',
+  'form_field',
   'header',
   'footer',
   'page_number',
@@ -169,6 +141,9 @@ export const ACTIVITY_TYPES = [
   'DOCUMENT_PARSED',
   'DOCUMENT_EXTRACTED',
   'DOCUMENT_SPLIT',
+  'DOCUMENT_CLASSIFIED',
+  'JOB_STARTED',
+  'JOB_CANCELLED',
   'JOB_FAILED',
 ] as const;
 export type ActivityType = (typeof ACTIVITY_TYPES)[number];
@@ -178,9 +153,13 @@ export type ActivityType = (typeof ACTIVITY_TYPES)[number];
 export const SCHEMA_FIELD_TYPES = [
   'string',
   'number',
+  'integer',
   'boolean',
   'date',
+  'enum',
+  'object',
   'array<string>',
+  'array<number>',
   'array<object>',
 ] as const;
 export type SchemaFieldType = (typeof SCHEMA_FIELD_TYPES)[number];
@@ -199,3 +178,7 @@ export type PrincipalKind = (typeof PRINCIPAL_KINDS)[number];
 
 export const STORAGE_DRIVERS = ['local', 's3'] as const;
 export type StorageDriver = (typeof STORAGE_DRIVERS)[number];
+
+/** Renderings of one parsed document. They differ in decoration, not content. */
+export const MARKDOWN_PROFILES = ['standard', 'agent', 'compact', 'full'] as const;
+export type MarkdownProfile = (typeof MARKDOWN_PROFILES)[number];

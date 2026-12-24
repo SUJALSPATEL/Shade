@@ -20,6 +20,7 @@ export const ID_PREFIXES = {
   activity: 'act',
   schema: 'sch',
   ticket: 'tkt',
+  apiKey: 'key',
 } as const;
 
 export type IdKind = keyof typeof ID_PREFIXES;

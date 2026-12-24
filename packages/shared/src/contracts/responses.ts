@@ -3,17 +3,17 @@ import type {
   Artifact,
   DocumentSummary,
   DocumentWithJob,
-  ExtractResult,
   HealthCheckStatus,
-  ParseResult,
   Principal,
   ProcessingJob,
   Project,
   PublicArtifact,
-  SplitResult,
   User,
 } from '../types.js';
 import type { ApiErrorResponse } from '../errors.js';
+import type { MarkdownProfile } from '../constants.js';
+import type { DocumentChunk, DocumentSection, JobResult, PageInfo, SplitMatch } from '../document.js';
+import type { ApiKey } from '../types.js';
 
 /**
  * Response envelopes.
@@ -67,7 +67,6 @@ export interface PresignUploadResponse {
   method: 'PUT' | 'POST';
   headers: Record<string, string>;
   /** Echoed back on document creation; the server re-validates ownership. */
-  storageKey: string;
   expiresAt: string;
   maxBytes: number;
 }
@@ -96,7 +95,8 @@ export interface JobStatusResponse {
    * renders its result in the same round trip that observes completion,
    * instead of firing a follow-up request.
    */
-  result: ParseResult | ExtractResult | SplitResult | null;
+  /** Present once completed. Large: poll with `?result=false` to leave it out. */
+  result: JobResult | null;
 }
 
 /* ── Artifacts ───────────────────────────────────────────────────────────── */
@@ -104,31 +104,35 @@ export interface JobStatusResponse {
 export interface MarkdownArtifactResponse {
   documentId: string;
   filename: string;
+  profile: MarkdownProfile;
   markdown: string;
   bytes: number;
-  generatedAt: string | null;
+  generatedAt: string;
 }
-
-export interface JsonArtifactResponse {
-  documentId: string;
-  filename: string;
-  json: ParseResult['json'];
-  chunks: ParseResult['chunks'];
-  assets: ParseResult['assets'];
-  metadata: ParseResult['metadata'] | null;
-}
-
-/* ── Chunks ──────────────────────────────────────────────────────────────── */
 
 export interface ChunksResponse {
   documentId: string;
   pageCount: number;
-  chunks: ParseResult['chunks'];
-  /** Page geometry in PDF points, so overlays can be positioned accurately. */
-  pages: Array<{ pageNumber: number; width: number; height: number }>;
+  pages: PageInfo[];
+  chunks: DocumentChunk[];
 }
 
-/* ── Projects ────────────────────────────────────────────────────────────── */
+export interface SectionsResponse {
+  documentId: string;
+  sections: DocumentSection[];
+}
+
+export interface SectionResponse {
+  documentId: string;
+  section: DocumentSection;
+  markdown: string;
+}
+
+export interface CreateApiKeyResponse {
+  apiKey: ApiKey;
+  /** The key itself. Only its hash is stored, so it cannot be shown again. */
+  secret: string;
+}
 
 export interface ProjectDetailResponse {
   project: Project;
@@ -147,7 +151,7 @@ export interface ProjectDetailResponse {
 export interface SplitQueryResponse {
   documentId: string;
   query: string;
-  matches: SplitResult['matches'];
+  matches: SplitMatch[];
   /** Which retriever answered — `mock-lexical` today, embeddings later. */
   retriever: string;
   tookMs: number;

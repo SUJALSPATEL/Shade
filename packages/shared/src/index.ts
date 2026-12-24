@@ -19,7 +19,10 @@
  */
 export * from './constants.js';
 export * from './types.js';
+export * from './document.js';
 export * from './job-protocol.js';
+export * from './retrieval.js';
+export * from './json-schema.js';
 export * from './storage-keys.js';
 export * from './errors.js';
 export * from './ids.js';

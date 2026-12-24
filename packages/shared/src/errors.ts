@@ -21,6 +21,7 @@ export const API_ERROR_CODES = [
   // 404
   'NOT_FOUND',
   'ARTIFACT_NOT_READY',
+  'SOURCE_EXPIRED',
   // 409
   'CONFLICT',
   'EMAIL_IN_USE',
@@ -57,6 +58,7 @@ const STATUS_BY_CODE: Record<ApiErrorCode, number> = {
   QUOTA_EXCEEDED: 402,
   NOT_FOUND: 404,
   ARTIFACT_NOT_READY: 409,
+  SOURCE_EXPIRED: 410,
   CONFLICT: 409,
   EMAIL_IN_USE: 409,
   RATE_LIMITED: 429,
@@ -77,7 +79,7 @@ export function httpStatusForErrorCode(code: ApiErrorCode): number {
 export const ERROR_MESSAGES: Record<ApiErrorCode, string> = {
   VALIDATION_ERROR: 'Some of the information provided was not valid.',
   INVALID_FILE_TYPE: 'Only PDF files are supported right now.',
-  FILE_TOO_LARGE: 'That file is larger than the 50 MB limit.',
+  FILE_TOO_LARGE: 'That file is too large.',
   EMPTY_FILE: 'That file appears to be empty.',
   UNAUTHENTICATED: 'Sign in to continue.',
   SESSION_EXPIRED: 'Your session has expired. Sign in again to continue.',
@@ -85,6 +87,7 @@ export const ERROR_MESSAGES: Record<ApiErrorCode, string> = {
   QUOTA_EXCEEDED: 'Create a free account to keep processing documents.',
   NOT_FOUND: 'We could not find what you were looking for.',
   ARTIFACT_NOT_READY: 'This document is still processing.',
+  SOURCE_EXPIRED: 'The original file was deleted after processing. Upload it again to re-run Parse.',
   CONFLICT: 'That action conflicts with the current state.',
   EMAIL_IN_USE: 'An account with that email already exists.',
   RATE_LIMITED: 'Too many requests. Try again in a moment.',

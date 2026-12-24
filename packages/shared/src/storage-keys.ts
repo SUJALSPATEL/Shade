@@ -1,4 +1,3 @@
-import type { ArtifactType, Operation } from './constants.js';
 
 /**
  * Storage key layout.
@@ -13,37 +12,14 @@ import type { ArtifactType, Operation } from './constants.js';
  *   assets/{documentId}/{filename}
  */
 export const storageKeys = {
-  /**
-   * Raw uploads are keyed by an *upload* id, not a document id.
-   *
-   * Bytes arrive before the document row exists, and the presign endpoint must
-   * decide the destination without knowing what the eventual `documents.id`
-   * will be. Keying on the upload keeps those two identities independent — and
-   * means a failed upload never leaves a hole in the document id space.
-   */
   raw(ownerId: string, uploadId: string, safeFilename: string): string {
     return `raw/${ownerId}/${uploadId}/${safeFilename}`;
   },
-  artifact(documentId: string, operation: Operation, name: string): string {
-    return `artifacts/${documentId}/${operation.toLowerCase()}/${name}`;
-  },
-  asset(documentId: string, filename: string): string {
-    return `assets/${documentId}/${filename}`;
+  /** Everything a job writes lives under here; reports outside it are refused. */
+  jobPrefix(documentId: string, jobId: string): string {
+    return `artifacts/${documentId}/${jobId}/`;
   },
 } as const;
-
-/** Canonical artifact filenames, so readers and writers cannot drift. */
-export const artifactNames = {
-  markdown: 'document.md',
-  json: 'document.json',
-  chunks: 'chunks.json',
-} as const;
-
-export const ARTIFACT_MIME_TYPES: Record<ArtifactType, string> = {
-  MARKDOWN: 'text/markdown; charset=utf-8',
-  JSON: 'application/json; charset=utf-8',
-  ASSET: 'application/octet-stream',
-};
 
 /**
  * Strips directory separators, control characters and anything that is not a
