@@ -2,7 +2,7 @@ import type { QueryResultRow } from 'pg';
 import { config } from '../config/env.js';
 import { newId } from '@shade/shared';
 import type { Principal, User } from '@shade/shared';
-import { query, type Queryable } from '../db/client.js';
+import { query, withTransaction, type Queryable } from '../db/client.js';
 import { generateSessionToken, hashSessionToken } from './tokens.js';
 
 /**
@@ -156,33 +156,41 @@ export async function purgeExpiredSessions(): Promise<number> {
  * with its jobs, artifacts and history intact.
  */
 export async function claimAnonymousWork(sessionId: string, userId: string): Promise<number> {
-  const documents = await query(
-    `UPDATE documents
-        SET owner_user_id = $2, owner_session_id = NULL
-      WHERE owner_session_id = $1
-      RETURNING id`,
-    [sessionId, userId],
-  );
+  return withTransaction(async (tx) => {
+    // Only an anonymous session can be claimed. Without this check, signing in
+    // while already signed in would run the claim against a USER session.
+    const session = await tx.query(
+      `SELECT id FROM sessions WHERE id = $1 AND kind = 'ANONYMOUS' FOR UPDATE`,
+      [sessionId],
+    );
+    if (session.rowCount !== 1) return 0;
 
-  await query(
-    `UPDATE upload_tickets
-        SET owner_user_id = $2, owner_session_id = NULL
-      WHERE owner_session_id = $1`,
-    [sessionId, userId],
-  );
+    const documents = await tx.query<{ id: string }>(
+      `UPDATE documents
+          SET owner_user_id = $2, owner_session_id = NULL
+        WHERE owner_session_id = $1
+        RETURNING id`,
+      [sessionId, userId],
+    );
 
-  await query(
-    `UPDATE activities
-        SET user_id = $2
-      WHERE user_id IS NULL
-        AND document_id IN (SELECT id FROM documents WHERE owner_user_id = $2)`,
-    [userId],
-  );
+    await tx.query(
+      `UPDATE upload_tickets
+          SET owner_user_id = $2, owner_session_id = NULL
+        WHERE owner_session_id = $1`,
+      [sessionId, userId],
+    );
 
-  // The anonymous session has served its purpose; the user now has a real one.
-  await query('DELETE FROM sessions WHERE id = $1', [sessionId]);
+    await tx.query(
+      `UPDATE activities SET user_id = $1 WHERE user_id IS NULL AND document_id = ANY($2::text[])`,
+      [userId, documents.rows.map((row) => row.id)],
+    );
 
-  return documents.rowCount ?? 0;
+    // Last, because documents cascade on session delete: anything not
+    // re-parented above would be destroyed with it.
+    await tx.query('DELETE FROM sessions WHERE id = $1', [sessionId]);
+
+    return documents.rowCount ?? 0;
+  });
 }
 
 export async function findUserByEmail(email: string): Promise<UserRow | null> {
