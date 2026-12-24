@@ -85,7 +85,7 @@ const fieldName = z
 const MAX_FIELDS = 128;
 const MAX_DEPTH = 5;
 
-const schemaFieldSchema: z.ZodType<SchemaField> = z.lazy(() =>
+export const schemaFieldSchema: z.ZodType<SchemaField> = z.lazy(() =>
   z.object({
     name: fieldName,
     type: z.enum(SCHEMA_FIELD_TYPES),

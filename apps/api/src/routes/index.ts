@@ -6,6 +6,7 @@ import { registerHealthRoutes } from './health.js';
 import { registerHistoryRoutes } from './history.js';
 import { registerInternalRoutes } from './internal.js';
 import { registerJobRoutes } from './jobs.js';
+import { registerOpenApiRoute } from './openapi.js';
 import { registerProjectRoutes } from './projects.js';
 import { registerSplitRoutes } from './split.js';
 import { registerUploadRoutes } from './uploads.js';
@@ -35,5 +36,6 @@ export async function registerRoutes(app: FastifyInstance, deps: AppDeps): Promi
   await registerHistoryRoutes(app);
   await registerSplitRoutes(app);
   await registerAccountRoutes(app);
+  await registerOpenApiRoute(app);
   await registerInternalRoutes(app, deps);
 }

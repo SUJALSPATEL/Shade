@@ -90,11 +90,6 @@ export interface CreateDocumentResponse {
 export interface JobStatusResponse {
   job: ProcessingJob;
   document: Pick<DocumentSummary, 'id' | 'filename' | 'status' | 'pageCount' | 'summary'>;
-  /**
-   * Present only once the job has COMPLETED. Included inline so the workspace
-   * renders its result in the same round trip that observes completion,
-   * instead of firing a follow-up request.
-   */
   /** Present once completed. Large: poll with `?result=false` to leave it out. */
   result: JobResult | null;
 }
@@ -152,7 +147,7 @@ export interface SplitQueryResponse {
   documentId: string;
   query: string;
   matches: SplitMatch[];
-  /** Which retriever answered — `mock-lexical` today, embeddings later. */
+  /** Which retriever ranked the matches. */
   retriever: string;
   tookMs: number;
 }

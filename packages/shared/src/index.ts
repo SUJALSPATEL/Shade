@@ -11,7 +11,6 @@
  *   ids.ts            prefixed opaque identifiers
  *   contracts/        zod request schemas (separate entry, keeps zod out of
  *                     browser bundles that only need types)
- *   mock/             the fixture document and the mocked processing engine
  *
  * The Python worker mirrors `constants.ts`, `types.ts` and `job-protocol.ts`
  * by hand in `services/worker/shade_worker/models.py`. If you change a wire
