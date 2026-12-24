@@ -158,8 +158,8 @@ def _order(items: list[_Item], page: int, depth: int) -> list[Block]:
     if depth < 12:
         run = _aligned_table(items, page)
         if run is not None:
-            table, above, below = run
-            return [*_order(above, page, depth + 1), table, *_order(below, page, depth + 1)]
+            found, above, below = run
+            return [*_order(above, page, depth + 1), *found, *_order(below, page, depth + 1)]
         split = _columns(items)
         if split is not None:
             above, left, right, below = split
@@ -271,9 +271,8 @@ def _ruled_rows_table(page: PageContent, rules: list[Box]) -> TableRegion | None
     return table
 
 
-def _aligned_table(items: list[_Item], page: int) -> tuple[Block, list[_Item], list[_Item]] | None:
-    """The first run of rows whose short cells line up in columns."""
-    by_id = {id(i.segment): i for i in items if i.segment is not None}
+def _aligned_table(items: list[_Item], page: int) -> tuple[list[Block], list[_Item], list[_Item]] | None:
+    """The first run of rows whose short cells line up in columns, or in groups side by side."""
     rows = group_rows([i.segment for i in items if i.segment is not None])
     index = 0
     while index < len(rows):
@@ -281,19 +280,57 @@ def _aligned_table(items: list[_Item], page: int) -> tuple[Block, list[_Item], l
         while end < len(rows) and len(rows[end]) >= 2 and (end == index or _near(rows[end - 1], rows[end])):
             end += 1
         run = rows[index:end]
-        if len(run) >= 3 and (table := _build_aligned(run)) is not None:
+        found = _run_blocks(run, page) if len(run) >= 3 else []
+        if found:
             used = {id(s) for row in run for s in row}
             rest = [i for i in items if i.segment is None or id(i.segment) not in used]
-            block = Block("table", table.box, page, table=table)
-            block.text = "\n".join(" | ".join(c.text for c in table.cells if c.row == r) for r in range(table.rows))
-            above = [i for i in rest if i.box.mid_y < table.box.mid_y]
-            below = [i for i in rest if i.box.mid_y >= table.box.mid_y]
-            # Something beside the run means these rows were not a table on their own.
-            if not any(i.box.top < table.box.bottom - 2 and i.box.bottom > table.box.top + 2 for i in rest):
-                assert by_id
-                return block, above, below
+            box = union(b.box for b in found)
+            above = [i for i in rest if i.box.mid_y < box.mid_y]
+            below = [i for i in rest if i.box.mid_y >= box.mid_y]
+            # Something beside the run means these rows did not stand on their own.
+            if not any(i.box.top < box.bottom - 2 and i.box.bottom > box.top + 2 for i in rest):
+                return found, above, below
         index = max(end, index + 1)
     return None
+
+
+def _run_blocks(run: list[list[Segment]], page: int) -> list[Block]:
+    table = _build_aligned(run)
+    if table is None:
+        return []
+    if not _merges_cells(table, run):
+        block = Block("table", table.box, page, table=table)
+        block.text = "\n".join(" | ".join(c.text for c in table.cells if c.row == r) for r in range(table.rows))
+        return [block]
+    return [Block("paragraph", union(s.box for s in group), page, group) for group in _side_by_side(run)]
+
+
+def _merges_cells(table: TableRegion, run: list[list[Segment]]) -> bool:
+    """Whether the grid is too coarse: separate pieces of a row sharing one cell."""
+    pieces = sum(len(row) for row in run)
+    filled = sum(1 for cell in table.cells if cell.text)
+    return pieces - filled > 0.1 * pieces
+
+
+def _side_by_side(run: list[list[Segment]]) -> list[list[Segment]]:
+    """Groups set next to each other, such as authors with their affiliations.
+
+    Each stretch of rows with the same number of pieces must form clean columns.
+    Returns nothing when one does not, and the rows are then read line by line.
+    """
+    groups: list[list[Segment]] = []
+    start = 0
+    while start < len(run):
+        end = start
+        while end < len(run) and len(run[end]) == len(run[start]):
+            end += 1
+        columns = [list(column) for column in zip(*(sorted(row, key=lambda s: s.box.x0) for row in run[start:end]))]
+        boxes = [union(s.box for s in column) for column in columns]
+        if end - start < 2 or any(a.x1 >= b.x0 for a, b in zip(boxes, boxes[1:])):
+            return []
+        groups.extend(columns)
+        start = end
+    return groups
 
 
 def _near(a: list[Segment], b: list[Segment]) -> bool:

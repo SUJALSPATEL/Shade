@@ -25,7 +25,7 @@ def make_pdf(draw, **options) -> bytes:
     return out.getvalue()
 
 
-@pytest.mark.parametrize("name", ["simple", "two_column", "ruled_tables", "multipage_table", "borderless_table", "booktabs", "footnotes", "rotated", "form"])
+@pytest.mark.parametrize("name", ["simple", "two_column", "ruled_tables", "multipage_table", "borderless_table", "booktabs", "front_matter", "footnotes", "rotated", "form"])
 def test_reads_known_documents(name: str) -> None:
     sample = corpus.load(name)
     result = score.score(sample, parse_pdf(sample.pdf, previews=False))

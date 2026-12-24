@@ -18,7 +18,7 @@ from .render import render
 from .structure import build_chunks, build_sections, locate_sections
 
 ENGINE_NAME = "shade-layout"
-ENGINE_VERSION = "1.0.0"
+ENGINE_VERSION = "1.0.1"
 
 PREVIEW_DPI = 110
 FIGURE_DPI = 200

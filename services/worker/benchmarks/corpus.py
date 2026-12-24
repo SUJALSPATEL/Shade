@@ -521,6 +521,32 @@ def footnotes() -> Sample:
     return b.finish("footnotes")
 
 
+def front_matter() -> Sample:
+    """A paper's title page: centred author groups, uneven from row to row."""
+    b = Builder()
+    b.heading("Learning Structure From Archived Records", 1)
+    groups = [
+        [("Ada Lindqvist", "North Institute", "ada@north.example"), ("Bo Okafor", "North Institute", "bo@north.example"),
+         ("Chen Marsh", "Harbour Research", "chen@harbour.example"), ("Dara Whitcombe", "Harbour Research", "dara@harbour.example")],
+        [("Eli Fontaine", "University of Westmere", "eli@westmere.example"), ("Farah Quist", "North Institute", "farah@north.example"),
+         ("Gus Adeyemi", "Harbour Research", "gus@harbour.example")],
+    ]
+    for group in groups:
+        width = (WIDTH - 2 * MARGIN) / len(group)
+        for column, lines in enumerate(group):
+            x = MARGIN + column * width
+            for n, line in enumerate(lines):
+                b.canvas.setFont("Helvetica-Bold" if n == 0 else "Helvetica", 9)
+                b.canvas.drawCentredString(x + width / 2, b.y - 9 - n * 11, line)
+            box = (x / WIDTH, (HEIGHT - b.y) / HEIGHT, width / WIDTH, 35 / HEIGHT)
+            b.blocks.append(Expected("paragraph", " ".join(lines), b.page, None, box))
+        b.y -= 44
+    b.heading("Abstract", 2)
+    b.para(sentence(300, 3))
+    b.para(sentence(301, 3))
+    return b.finish("front_matter")
+
+
 def rotated() -> Sample:
     """The simple document with its pages stored sideways and rotated on display."""
     import pypdfium2 as pdfium
@@ -605,6 +631,7 @@ BUILDERS: dict[str, Callable[[], Sample]] = {
     "bar_chart": bar_chart,
     "booktabs": booktabs,
     "footnotes": footnotes,
+    "front_matter": front_matter,
     "rotated": rotated,
     "scanned": lambda: rasterise(simple(), "scanned", [1]),
     "scanned_table": lambda: rasterise(ruled_tables(), "scanned_table", [1]),
