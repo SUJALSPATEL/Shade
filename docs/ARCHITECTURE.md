@@ -35,7 +35,7 @@ QUEUED ──claim──▶ PROCESSING ──▶ COMPLETED
 - Every report names its attempt, and the API changes a job only if that attempt still owns it. A late or repeated report does nothing.
 - A claimed job has a lease (60 s) that heartbeats renew. If a worker dies, the lease runs out and the job is retried.
 - Failures that may pass are tried up to three times in all, with growing, jittered delays (about 5 s, then 20 s). Others, such as a damaged file, fail at once with a message for the reader.
-- On SIGTERM a worker finishes what it can within 8 seconds and hands back the rest, which start again at once. This counts as one of the job's attempts.
+- On SIGTERM a worker finishes what it can within 8 seconds and hands back the rest, which start again at once. This does not count as a failed attempt.
 - Starting the same operation with the same input while it is active returns the existing job.
 - Messages the worker cannot read go to `<queue>:rejected`.
 - Any number of API instances can run the scheduler, because rows are locked while handled.

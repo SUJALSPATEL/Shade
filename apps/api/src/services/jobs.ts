@@ -296,14 +296,16 @@ export async function failJob(jobId: string, report: JobFailReport): Promise<voi
 }
 
 const RETRY_BASE_SECONDS = 5;
+const MAX_ATTEMPTS_WITH_HANDOVERS = 20;
 
 /** Retries with exponential backoff while attempts remain; otherwise the job fails for good. */
 async function settleFailure(job: JobRow, error: JobError, tx: PoolClient): Promise<void> {
-  if (error.retryable && job.attempts < job.max_attempts) {
-    const backoff = RETRY_BASE_SECONDS * 4 ** (job.attempts - 1);
-    // A worker being replaced is not a sign of trouble: hand the job over at once.
-    const delay = error.code === 'WORKER_SHUTDOWN' ? 0 : backoff * (1 + Math.random() * 0.25);
-    await requeueJob(job.id, error, delay, tx);
+  // A worker being replaced is not a sign of trouble: hand the job over at once,
+  // and do not count it. The ceiling stops a job from being passed on for ever.
+  const handover = error.code === 'WORKER_SHUTDOWN' && job.max_attempts < MAX_ATTEMPTS_WITH_HANDOVERS;
+  if (error.retryable && (handover || job.attempts < job.max_attempts)) {
+    const backoff = RETRY_BASE_SECONDS * 4 ** (job.attempts - 1) * (1 + Math.random() * 0.25);
+    await requeueJob(job.id, error, { delaySeconds: handover ? 0 : backoff, extraAttempts: handover ? 1 : 0 }, tx);
     await reflectJobStatus(job.document_id, 'QUEUED', tx);
     return;
   }

@@ -204,3 +204,19 @@ test('a worker cannot report files outside its job, or files that are not there'
   const denied = await app.inject({ method: 'POST', url: `/api/internal/jobs/${jobId}/start`, headers: { 'x-worker-token': 'wrong' }, payload: {} });
   assert.equal(denied.statusCode, 401);
 });
+
+test('a worker shutting down does not use up an attempt', async () => {
+  const { jobId } = await new Client(app).document({ operation: 'PARSE' });
+  const worker = new FakeWorker(app);
+  const stop = (attempt: number, code: string) => worker.report(jobId, 'fail', { attempt, error: { code, message: 'stopped', retryable: true } });
+  const { runMaintenance } = await import('../src/services/scheduler.js');
+  for (let attempt = 1; attempt <= 4; attempt += 1) {
+    assert.equal((await worker.start(jobId, attempt)).body.claimed, true, `attempt ${attempt}`);
+    await stop(attempt, 'WORKER_SHUTDOWN');
+    await runMaintenance(dispatcher, app.log, { housekeeping: false });
+  }
+  const { rows } = await (await import('../src/db/client.js')).query<{ status: string; attempts: number; max_attempts: number }>(
+    'SELECT status, attempts, max_attempts FROM processing_jobs WHERE id = $1', [jobId],
+  );
+  assert.deepEqual(rows[0], { status: 'QUEUED', attempts: 5, max_attempts: 7 });
+});

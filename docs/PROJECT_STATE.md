@@ -28,7 +28,6 @@ Checked end to end against a real database, queue, worker and browser.
 - Labels inside vector figures, and bold names standing alone, can become headings. Formulas become flat text.
 - OCR takes seconds per page. Handwriting is not supported, and other scripts are untested.
 - If a document is deleted while its job runs, the worker can still write files that nothing refers to until its next report. A bucket lifecycle rule covers uploads only, not these.
-- A worker shutdown uses up one of a job's attempts, so three deployments during one long job fail it.
 - API keys have no scopes: each can do anything its account can do with documents.
 
 ## Missing

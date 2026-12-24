@@ -192,13 +192,19 @@ export async function markJobEnded(
 }
 
 /** Moves the job to its next attempt, which also refuses any late report from this one. */
-export async function requeueJob(jobId: string, error: JobError, delaySeconds: number, db: Queryable): Promise<void> {
+export async function requeueJob(
+  jobId: string,
+  error: JobError,
+  options: { delaySeconds: number; extraAttempts: number },
+  db: Queryable,
+): Promise<void> {
   await db.query(
     `UPDATE processing_jobs
         SET status = 'QUEUED', attempts = attempts + 1, error = $2, progress = 0, stage = NULL, worker_id = NULL,
-            lease_expires_at = NULL, dispatched_at = NULL, next_attempt_at = now() + make_interval(secs => $3)
+            max_attempts = max_attempts + $4, lease_expires_at = NULL, dispatched_at = NULL,
+            next_attempt_at = now() + make_interval(secs => $3)
       WHERE id = $1`,
-    [jobId, JSON.stringify(error), delaySeconds],
+    [jobId, JSON.stringify(error), options.delaySeconds, options.extraAttempts],
   );
 }
 
