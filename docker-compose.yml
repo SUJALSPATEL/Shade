@@ -1,15 +1,36 @@
 # ─────────────────────────────────────────────────────────────────────────────
 # Shade — local infrastructure
 #
-#   docker compose up -d          start PostgreSQL + Redis
-#   docker compose down           stop (keeps data volumes)
-#   docker compose down -v        stop and wipe data
+#   docker compose up -d                          PostgreSQL + Redis only; run the
+#                                                 rest on the host while developing
+#   docker compose --profile app up -d --build    everything, from the images
+#   docker compose down                           stop (keeps data volumes)
+#   docker compose down -v                        stop and wipe data
 #
-# Application processes (api / web / worker) run on the host via npm & python
-# so they can be debugged normally. Only stateful infrastructure lives here.
+# The app profile is for trying Shade on one machine. It is not a production
+# setup: see docs/DEPLOYMENT.md.
 # ─────────────────────────────────────────────────────────────────────────────
 
 name: shade
+
+x-app-environment: &app-environment
+  NODE_ENV: development
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  DATABASE_URL: postgres://shade:shade@postgres:5432/shade
+  REDIS_URL: redis://redis:6379
+  STORAGE_DRIVER: local
+  STORAGE_LOCAL_ROOT: /data
+  API_PUBLIC_URL: http://localhost:4000
+  API_INTERNAL_URL: http://api:4000
+  API_CORS_ORIGINS: http://localhost:3000
+  SHADE_SECRET: ${SHADE_SECRET:-dev-only-insecure-secret-replace-me}
+  WORKER_SHARED_TOKEN: ${WORKER_SHARED_TOKEN:-dev-worker-token-replace-me}
+  ANONYMOUS_JOB_QUOTA: ${ANONYMOUS_JOB_QUOTA:-1}
+  WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-1}
+  LLM_PROVIDER: ${LLM_PROVIDER:-}
+  LLM_MODEL: ${LLM_MODEL:-}
+  LLM_API_KEY: ${LLM_API_KEY:-}
+  LLM_BASE_URL: ${LLM_BASE_URL:-}
 
 services:
   postgres:
@@ -68,7 +89,49 @@ services:
     volumes:
       - shade-object-data:/data
 
+  migrate:
+    profiles: ["app"]
+    build: { context: ., dockerfile: apps/api/Dockerfile }
+    image: shade-api
+    command: ["node", "--import", "tsx", "src/db/migrate.ts"]
+    environment: *app-environment
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    profiles: ["app"]
+    image: shade-api
+    restart: unless-stopped
+    environment: *app-environment
+    ports: ["4000:4000"]
+    volumes: ["shade-files:/data"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  worker:
+    profiles: ["app"]
+    build: { context: ., dockerfile: services/worker/Dockerfile }
+    image: shade-worker
+    restart: unless-stopped
+    environment: *app-environment
+    volumes: ["shade-files:/data"]
+    # Longer than the worker's own grace period, so jobs are handed back.
+    stop_grace_period: 15s
+    depends_on:
+      api: { condition: service_healthy }
+
+  web:
+    profiles: ["app"]
+    build: { context: ., dockerfile: apps/web/Dockerfile }
+    image: shade-web
+    restart: unless-stopped
+    ports: ["3000:3000"]
+    depends_on:
+      api: { condition: service_healthy }
+
 volumes:
+  shade-files:
   shade-postgres-data:
   shade-redis-data:
   shade-object-data:

@@ -1,4 +1,5 @@
 import type { NextConfig } from 'next';
+import { join } from 'node:path';
 
 /**
  * Next configuration.
@@ -22,6 +23,11 @@ const API_PROXY_TARGET = process.env.API_PROXY_TARGET ?? 'http://localhost:4000'
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+
+  // A self-contained server for the container image. `next start` cannot run it.
+  ...(process.env.NEXT_OUTPUT === 'standalone'
+    ? { output: 'standalone' as const, outputFileTracingRoot: join(import.meta.dirname, '../..') }
+    : {}),
 
   // `@shade/shared` ships TypeScript source, not a build artifact — it is a
   // workspace package resolved through a symlink, and Next does not run its
