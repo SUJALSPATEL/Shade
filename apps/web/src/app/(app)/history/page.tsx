@@ -151,6 +151,9 @@ const LABELS: Record<ActivityType, string> = {
   DOCUMENT_PARSED: 'Parses',
   DOCUMENT_EXTRACTED: 'Extractions',
   DOCUMENT_SPLIT: 'Splits',
+  DOCUMENT_CLASSIFIED: 'Classifications',
+  JOB_STARTED: 'Started',
+  JOB_CANCELLED: 'Cancelled',
   JOB_FAILED: 'Failures',
 };
 

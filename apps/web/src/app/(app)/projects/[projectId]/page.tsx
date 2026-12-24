@@ -8,6 +8,7 @@ import { projects as projectsApi } from '@/lib/endpoints';
 import { useResource } from '@/lib/hooks/use-resource';
 import { Button } from '@/components/ui/button';
 import { Card, CardHeader } from '@/components/ui/card';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Dialog } from '@/components/ui/dialog';
 import { Menu } from '@/components/ui/menu';
 import { Field, Input, Textarea } from '@/components/ui/input';
@@ -42,26 +43,11 @@ export default function ProjectDetailPage({
 
   const [newOpen, setNewOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
 
   const resource = useResource(`project:${projectId}`, () =>
     projectsApi.get(projectId),
   );
-
-  const remove = useCallback(async () => {
-    try {
-      await projectsApi.remove(projectId);
-      // Back to the list rather than staying on a page for a project that no
-      // longer exists — and `replace`, so Back does not return to the 404.
-      router.replace('/projects');
-    } catch (cause) {
-      // A failed delete leaves the user where they are; the page still exists
-      // and a reload will show the truth. Surfacing it as a page-level error
-      // would throw away the project they are still looking at.
-      window.alert(
-        cause instanceof ApiError ? cause.message : 'That project could not be deleted.',
-      );
-    }
-  }, [projectId, router]);
 
   if (resource.error && !resource.data) {
     return (
@@ -113,15 +99,7 @@ export default function ProjectDetailPage({
                 {
                   label: 'Delete project',
                   tone: 'danger',
-                  onSelect: () => {
-                    if (
-                      window.confirm(
-                        `Delete "${project.name}"? Its documents are kept — they just stop belonging to a project.`,
-                      )
-                    ) {
-                      void remove();
-                    }
-                  },
+                  onSelect: () => setDeleteOpen(true),
                 },
               ]}
               trigger={
@@ -196,6 +174,18 @@ export default function ProjectDetailPage({
         open={newOpen}
         projectId={projectId}
         onClose={() => setNewOpen(false)}
+      />
+
+      <ConfirmDialog
+        open={deleteOpen}
+        onClose={() => setDeleteOpen(false)}
+        title="Delete this project?"
+        description={`${project.name} will be deleted. Its documents are kept and no longer belong to a project.`}
+        confirmLabel="Delete project"
+        onConfirm={async () => {
+          await projectsApi.remove(projectId);
+          router.replace('/projects');
+        }}
       />
 
       <EditProjectDialog

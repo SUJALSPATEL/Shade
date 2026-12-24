@@ -29,25 +29,16 @@ export function apiUrl(path: string): string {
 }
 
 /**
- * Rewrites an absolute API URL to a same-origin path when the app is talking to
- * its own origin through the proxy.
+ * Where to send an upload, and whether the session cookie goes with it.
  *
- * The upload endpoint hands back an absolute `uploadUrl` built from the API's
- * own `API_PUBLIC_URL`. When the browser and the API are on different ports that
- * would turn a same-origin PUT into a cross-origin one, which means a preflight
- * and a cookie that has to survive it. Going through the proxy instead keeps the
- * whole flow first-party — and if the app has been configured with an explicit
- * API origin, the URL is left exactly as the server sent it.
+ * Uploads that pass through the API stay on this origin, so the cookie remains
+ * first-party. A presigned storage URL is used exactly as issued: its host is
+ * part of the signature, and storage must not receive credentials.
  */
-export function sameOrigin(url: string): string {
-  if (API_BASE) return url;
-  try {
-    const parsed = new URL(url);
-    return `${parsed.pathname}${parsed.search}`;
-  } catch {
-    // Already a relative path.
-    return url;
-  }
+export function uploadTarget(uploadUrl: string): { url: string; credentials: boolean } {
+  const parsed = new URL(uploadUrl, window.location.origin);
+  if (!parsed.pathname.startsWith('/api/uploads/')) return { url: uploadUrl, credentials: false };
+  return { url: apiUrl(`${parsed.pathname}${parsed.search}`), credentials: true };
 }
 
 export interface RequestOptions {
@@ -77,7 +68,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     // is first-party and this is all that is needed. Sending `include` to every
     // origin would be a standing invitation to leak it if a base URL were ever
     // misconfigured.
-    credentials: 'same-origin',
+    credentials: API_BASE ? 'include' : 'same-origin',
     headers: { accept: 'application/json', ...headers },
     ...(signal ? { signal } : {}),
   };

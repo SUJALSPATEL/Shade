@@ -16,12 +16,6 @@
      lime  (#c3d93f)  the highlight — washes, glow, the one place colour shouts
      forest(#274708)  the weight — primary buttons, the dark code surface
 
-   The accent is not an arbitrary pick: it is the same family the mock engine
-   uses for the bars in the figure it extracts
-   (`packages/shared/src/mock/fixture-document.ts`). The brand colour and the
-   product's own output are the same colour, which is why the accent reads as
-   native rather than applied.
-
    The palette is built in *layers* rather than as a flat list of colours. A
    marketing page needs depth — tint, gradient, elevation — and on light that
    depth comes from several near-white surfaces stacked at slightly different
@@ -696,11 +690,6 @@
 
   .prose-document tbody tr:last-child td {
     border-bottom: none;
-  }
-
-  .prose-document tbody tr:last-child {
-    font-weight: 600;
-    background: #fafafc;
   }
 
   .prose-document img {

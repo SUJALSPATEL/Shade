@@ -1,188 +1,148 @@
 'use client';
 
-import { useCallback, useMemo } from 'react';
-import type { DocumentChunk } from '@shade/shared';
-import { documents } from '@/lib/endpoints';
+import { useEffect, useMemo, useState } from 'react';
+import type { DocumentChunk, PageInfo } from '@shade/shared';
 import { Button } from '@/components/ui/button';
-import { Tooltip } from '@/components/ui/tooltip';
-import { Tabs } from '@/components/ui/tabs';
 import { cn } from '@/lib/cn';
-import { PageMap, type PageGeometry } from './page-map';
+import { PageView, type Selection } from './page-view';
 
-/**
- * The document pane.
- *
- * Two ways to look at the same file, and both are honest about what they are:
- *
- * **Document** renders the actual PDF, in the browser's own viewer, served from
- * `GET /api/documents/:id/raw`. It is the source of truth — the thing every
- * claim in the other pane can be checked against.
- *
- * **Regions** draws the detected chunks over a page, positioned from real
- * bounding boxes. It is the reading of the document, and it is what makes the
- * output auditable: a table in the Markdown can be traced to the rectangle it
- * came from in two clicks.
- *
- * They are deliberately *not* composited into one view. Overlaying absolutely
- * positioned boxes on a PDF rendered by the browser's built-in viewer is not
- * possible — the viewer is a closed plugin, and its scroll position, zoom and
- * page layout are not exposed to the page. The alternative would be shipping a
- * JavaScript PDF renderer, which is a large dependency to draw boxes that the
- * region view already draws more legibly.
- */
+const ZOOM_LEVELS = [0.5, 0.75, 1, 1.5, 2, 3] as const;
 
-export type ViewerMode = 'document' | 'regions';
-
+/** The source side of the workspace: one page at a time, with blocks over it. */
 export function DocumentViewer({
   documentId,
-  filename,
-  chunks,
   pages,
-  mode,
-  onModeChange,
+  chunks,
   activePage,
   onPageChange,
-  selectedChunkId,
-  onSelectChunk,
+  selection,
+  onSelect,
   className,
 }: {
   documentId: string;
-  filename: string;
+  pages: PageInfo[];
   chunks: DocumentChunk[];
-  pages: PageGeometry[];
-  mode: ViewerMode;
-  onModeChange: (mode: ViewerMode) => void;
   activePage: number;
   onPageChange: (page: number) => void;
-  selectedChunkId: string | null;
-  onSelectChunk: (chunk: DocumentChunk) => void;
+  selection: Selection | null;
+  onSelect: (selection: Selection) => void;
   className?: string;
 }) {
-  const pageCount = pages.length;
-
-  const currentPage = useMemo<PageGeometry>(
-    () =>
-      pages.find((page) => page.pageNumber === activePage) ??
-      pages[0] ?? { pageNumber: 1, width: 595, height: 842 },
-    [pages, activePage],
+  const [showBlocks, setShowBlocks] = useState(true);
+  const [zoom, setZoom] = useState(2);
+  const page = pages.find((candidate) => candidate.page_number === activePage) ?? pages[0];
+  const onPage = useMemo(
+    () => chunks.filter((chunk) => chunk.page_number === page?.page_number),
+    [chunks, page?.page_number],
   );
 
-  const chunksOnPage = useMemo(
-    () => chunks.filter((chunk) => chunk.page_number === currentPage.pageNumber).length,
-    [chunks, currentPage.pageNumber],
-  );
-
-  // The fragment is what tells the browser's PDF viewer which page to open on.
-  // Setting the whole `src` rather than poking `location.hash` inside the frame
-  // avoids reaching across the origin boundary into a document this app does
-  // not control.
-  const rawUrl = `${documents.rawUrl(documentId)}#page=${currentPage.pageNumber}&view=FitH`;
-
-  const step = useCallback(
-    (delta: number) => {
-      const next = Math.min(Math.max(currentPage.pageNumber + delta, 1), Math.max(pageCount, 1));
-      onPageChange(next);
-    },
-    [currentPage.pageNumber, pageCount, onPageChange],
-  );
+  if (!page) return null;
+  const goTo = (target: number) => onPageChange(Math.min(Math.max(target, 1), pages.length));
 
   return (
-    <div className={cn('flex min-h-0 flex-col', className)}>
-      {/* ── Toolbar ──────────────────────────────────────────────────────── */}
-      <div className="flex flex-wrap items-center gap-3 border-b border-line px-4 py-3">
-        <Tabs
-          aria-label="Document view"
-          size="sm"
-          value={mode}
-          onValueChange={(next) => onModeChange(next as ViewerMode)}
-          items={[
-            { value: 'document', label: 'Document' },
-            { value: 'regions', label: 'Regions', count: chunks.length },
-          ]}
-        />
+    <section aria-label="Source document" className={cn('flex min-h-0 flex-col', className)}>
+      <div className="flex min-h-13 flex-wrap items-center gap-x-4 gap-y-2 border-b border-line px-3 py-2">
+        <div className="flex items-center gap-1">
+          <IconButton label="Previous page" disabled={page.page_number <= 1} onClick={() => goTo(page.page_number - 1)}>
+            <path d="M10 4 6 8l4 4" />
+          </IconButton>
+          <PageInput value={page.page_number} count={pages.length} onCommit={goTo} />
+          <IconButton
+            label="Next page"
+            disabled={page.page_number >= pages.length}
+            onClick={() => goTo(page.page_number + 1)}
+          >
+            <path d="m6 4 4 4-4 4" />
+          </IconButton>
+        </div>
 
-        <div className="ml-auto flex items-center gap-1.5">
-          {pageCount > 0 ? (
-            <>
-              <Tooltip label="Previous page">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => step(-1)}
-                  disabled={currentPage.pageNumber <= 1}
-                  aria-label="Previous page"
-                  className="px-2"
-                >
-                  <ChevronIcon direction="left" />
-                </Button>
-              </Tooltip>
+        {page.kind === 'scanned' ? <span className="text-xs text-ink-muted">Scanned page, read with OCR</span> : null}
 
-              <span className="min-w-16 text-center font-mono text-xs tabular-nums text-ink-muted">
-                {currentPage.pageNumber} / {pageCount}
-              </span>
-
-              <Tooltip label="Next page">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => step(1)}
-                  disabled={currentPage.pageNumber >= pageCount}
-                  aria-label="Next page"
-                  className="px-2"
-                >
-                  <ChevronIcon direction="right" />
-                </Button>
-              </Tooltip>
-            </>
-          ) : null}
+        <div className="ml-auto flex items-center gap-1">
+          <label className="mr-2 flex cursor-pointer items-center gap-2 text-xs text-ink-muted">
+            <input
+              type="checkbox"
+              checked={showBlocks}
+              onChange={(event) => setShowBlocks(event.target.checked)}
+              className="size-3.5 accent-[var(--color-accent)]"
+            />
+            Blocks ({onPage.length})
+          </label>
+          <IconButton label="Zoom out" disabled={zoom === 0} onClick={() => setZoom(zoom - 1)}>
+            <path d="M4 8h8" />
+          </IconButton>
+          <span className="w-10 text-center font-mono text-xs tabular-nums text-ink-muted">
+            {Math.round((ZOOM_LEVELS[zoom] ?? 1) * 100)}%
+          </span>
+          <IconButton label="Zoom in" disabled={zoom === ZOOM_LEVELS.length - 1} onClick={() => setZoom(zoom + 1)}>
+            <path d="M4 8h8M8 4v8" />
+          </IconButton>
         </div>
       </div>
 
-      {/* ── Body ─────────────────────────────────────────────────────────── */}
       <div className="min-h-0 flex-1 overflow-auto bg-canvas p-4">
-        {mode === 'document' ? (
-          <div className="h-full min-h-[32rem] overflow-hidden rounded-md border border-line bg-raised">
-            <iframe
-              // Keyed on the document only. Re-keying on the page would remount
-              // the viewer and flash white on every page step; the fragment
-              // below is enough to move within an already-loaded document.
-              key={documentId}
-              src={rawUrl}
-              title={`Preview of ${filename}`}
-              className="size-full"
-            />
-          </div>
-        ) : (
-          <div className="mx-auto max-w-2xl">
-            <PageMap
-              page={currentPage}
-              chunks={chunks}
-              selectedChunkId={selectedChunkId}
-              onSelectChunk={onSelectChunk}
-            />
-
-            <p className="mt-4 text-center text-xs text-ink-faint">
-              {chunksOnPage} {chunksOnPage === 1 ? 'region' : 'regions'} on page{' '}
-              {currentPage.pageNumber}
-              {selectedChunkId ? ' · click a region to inspect it' : ''}
-            </p>
-          </div>
-        )}
+        <div className="mx-auto" style={{ width: `${(ZOOM_LEVELS[zoom] ?? 1) * 100}%` }}>
+          <PageView
+            documentId={documentId}
+            page={page}
+            chunks={onPage}
+            selection={selection}
+            onSelect={onSelect}
+            showBlocks={showBlocks}
+          />
+        </div>
       </div>
-    </div>
+    </section>
   );
 }
 
-function ChevronIcon({ direction }: { direction: 'left' | 'right' }) {
+function PageInput({ value, count, onCommit }: { value: number; count: number; onCommit: (page: number) => void }) {
+  const [draft, setDraft] = useState(String(value));
+  useEffect(() => setDraft(String(value)), [value]);
+
+  const commit = () => {
+    const page = Number.parseInt(draft, 10);
+    if (Number.isNaN(page)) setDraft(String(value));
+    else onCommit(page);
+  };
+
   return (
-    <svg className="size-4" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path
-        d={direction === 'left' ? 'M10 4 6 8l4 4' : 'M6 4l4 4-4 4'}
+    <span className="flex items-center gap-1.5 font-mono text-xs tabular-nums text-ink-muted">
+      <input
+        aria-label="Page"
+        inputMode="numeric"
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') commit();
+        }}
+        className="h-7 w-11 rounded-md border border-line bg-raised text-center text-ink focus:border-accent focus:outline-none"
+      />
+      / {count}
+    </span>
+  );
+}
+
+function IconButton({
+  label,
+  children,
+  ...props
+}: { label: string; children: React.ReactNode } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <Button variant="ghost" size="sm" aria-label={label} title={label} className="px-2" {...props}>
+      <svg
+        className="size-4"
+        viewBox="0 0 16 16"
+        fill="none"
         stroke="currentColor"
         strokeWidth="1.6"
         strokeLinecap="round"
         strokeLinejoin="round"
-      />
-    </svg>
+        aria-hidden="true"
+      >
+        {children}
+      </svg>
+    </Button>
   );
 }

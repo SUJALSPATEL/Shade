@@ -26,7 +26,8 @@ export function CopyButton({
   size = 'sm',
   className,
 }: {
-  value: string;
+  /** Text, or a function that fetches it when the button is pressed. */
+  value: string | (() => Promise<string>);
   label?: string;
   copiedLabel?: string;
   variant?: ButtonVariant;
@@ -44,7 +45,12 @@ export function CopyButton({
   );
 
   const copy = useCallback(async () => {
-    const ok = await writeToClipboard(value);
+    let ok = false;
+    try {
+      ok = await writeToClipboard(typeof value === 'string' ? value : await value());
+    } catch {
+      // Fetching the text failed; shown the same way as a refused copy.
+    }
 
     setState(ok ? 'copied' : 'failed');
     if (timer.current) clearTimeout(timer.current);
@@ -60,7 +66,7 @@ export function CopyButton({
       icon={<CopyIcon state={state} />}
       aria-live="polite"
     >
-      {state === 'copied' ? copiedLabel : state === 'failed' ? 'Press Ctrl+C' : label}
+      {state === 'copied' ? copiedLabel : state === 'failed' ? 'Copy failed' : label}
     </Button>
   );
 }

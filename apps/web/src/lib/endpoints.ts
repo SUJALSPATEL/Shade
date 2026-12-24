@@ -1,23 +1,30 @@
 import type {
   Activity,
+  ApiKey,
   ChunksResponse,
+  CreateApiKeyResponse,
   CreateDocumentResponse,
   DocumentDetailResponse,
   DocumentWithJob,
-  JsonArtifactResponse,
+  ExtractionSchema,
   JobStatusResponse,
   ListResponse,
   MarkdownArtifactResponse,
+  MarkdownProfile,
   Operation,
   PresignUploadResponse,
   ProcessingJob,
   Project,
   ProjectDetailResponse,
+  SchemaField,
+  SectionResponse,
+  SectionsResponse,
   SessionResponse,
   SplitQueryResponse,
   User,
 } from '@shade/shared';
-import { request, sameOrigin } from './api';
+import type { OperationInputs } from '@shade/shared/contracts';
+import { apiUrl, request, uploadTarget } from './api';
 
 /**
  * Every endpoint the app calls, in one place.
@@ -81,12 +88,12 @@ export const uploads = {
     headers: Record<string, string>,
     options: { signal?: AbortSignal; onProgress?: (fraction: number) => void } = {},
   ): Promise<void> {
-    const url = sameOrigin(uploadUrl);
+    const { url, credentials } = uploadTarget(uploadUrl);
 
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       xhr.open('PUT', url, true);
-      xhr.withCredentials = true;
+      xhr.withCredentials = credentials;
 
       for (const [key, value] of Object.entries(headers)) {
         // `content-length` is set by the browser and cannot be assigned.
@@ -138,53 +145,10 @@ function uploadFailureMessage(xhr: XMLHttpRequest): string {
 
 /* ── Request shapes ───────────────────────────────────────────────────────── */
 
-/**
- * Mirrors `parseInput`, `extractInput` and `splitInput` in
- * `@shade/shared/contracts`. Declared once here because all three appear on both
- * `POST /api/documents` and `POST /api/jobs`, and a drift between the two would
- * be a bug in whichever one nobody tested.
- */
-export interface ParseInput {
-  extractImages: boolean;
-  keepFurniture: boolean;
-}
+export type { OperationInputs };
 
-export interface ExtractInput {
-  schemaName: string;
-  fields: Array<{
-    name: string;
-    type: 'string' | 'number' | 'boolean' | 'date' | 'array<string>' | 'array<object>';
-    description?: string;
-    required?: boolean;
-  }>;
-}
-
-export interface SplitInput {
-  query: string;
-  limit: number;
-}
-
-/** The three per-operation inputs are mutually exclusive; at most one applies. */
-export interface OperationInputs {
-  parseInput?: ParseInput;
-  extractInput?: ExtractInput;
-  splitInput?: SplitInput;
-}
-
-/* ── Documents ────────────────────────────────────────────────────────────── */
-
-/**
- * A document's detail view.
- *
- * `availability` is computed by the API rather than inferred from `artifacts`
- * here. Both could answer "is there Markdown yet?", but the chunk count cannot:
- * it lives inside the JSON payload in storage, and the API already had to read
- * that payload to answer. Re-deriving it client-side would mean a second fetch
- * of the same object for a number the server just handed over.
- */
-export interface DocumentDetail extends DocumentDetailResponse {
-  availability: { markdown: boolean; json: boolean; chunks: number };
-}
+const documentPath = (documentId: string, rest = '') =>
+  `/api/documents/${encodeURIComponent(documentId)}${rest}`;
 
 export const documents = {
   /**
@@ -207,54 +171,54 @@ export const documents = {
     request<ListResponse<DocumentWithJob>>(`/api/documents${queryString(params)}`),
 
   get: (documentId: string, signal?: AbortSignal) =>
-    request<DocumentDetail>(`/api/documents/${encodeURIComponent(documentId)}`, { signal }),
+    request<DocumentDetailResponse>(documentPath(documentId), { signal }),
 
   assignProject: (documentId: string, projectId: string | null) =>
-    request<DocumentWithJob>(`/api/documents/${encodeURIComponent(documentId)}`, {
-      method: 'PATCH',
-      body: { projectId },
-    }),
+    request<DocumentWithJob>(documentPath(documentId), { method: 'PATCH', body: { projectId } }),
 
-  remove: (documentId: string) =>
-    request<void>(`/api/documents/${encodeURIComponent(documentId)}`, { method: 'DELETE' }),
+  remove: (documentId: string) => request<void>(documentPath(documentId), { method: 'DELETE' }),
 
-  markdown: (documentId: string) =>
-    request<MarkdownArtifactResponse>(`/api/documents/${encodeURIComponent(documentId)}/markdown`),
+  markdown: (documentId: string, profile: MarkdownProfile, signal?: AbortSignal) =>
+    request<MarkdownArtifactResponse>(documentPath(documentId, `/markdown?profile=${profile}`), { signal }),
 
-  json: (documentId: string) =>
-    request<JsonArtifactResponse>(`/api/documents/${encodeURIComponent(documentId)}/json`),
+  /** The complete parse, as text: it is shown and saved verbatim, never read here. */
+  json: (documentId: string, signal?: AbortSignal) =>
+    request<string>(documentPath(documentId, '/json'), { asText: true, signal }),
 
-  chunks: (documentId: string) =>
-    request<ChunksResponse>(`/api/documents/${encodeURIComponent(documentId)}/chunks`),
+  chunks: (documentId: string, signal?: AbortSignal) =>
+    request<ChunksResponse>(documentPath(documentId, '/chunks'), { signal }),
 
-  activity: (documentId: string) =>
-    request<{ data: Activity[] }>(`/api/documents/${encodeURIComponent(documentId)}/activity`),
+  sections: (documentId: string, signal?: AbortSignal) =>
+    request<SectionsResponse>(documentPath(documentId, '/sections'), { signal }),
 
-  /** Path for the PDF preview iframe. Same-origin, so the cookie rides along. */
-  rawUrl: (documentId: string) => `/api/documents/${encodeURIComponent(documentId)}/raw`,
+  section: (documentId: string, sectionId: string) =>
+    request<SectionResponse>(documentPath(documentId, `/sections/${encodeURIComponent(sectionId)}`)),
 
-  /**
-   * Path for an extracted figure.
-   *
-   * The generated Markdown references assets by their bare filename, so the
-   * renderer has to resolve them against the document that produced them — the
-   * same name in two different documents is two different figures.
-   */
+  pageImageUrl: (documentId: string, name: string) =>
+    apiUrl(documentPath(documentId, `/pages/${encodeURIComponent(name)}`)),
+
+  /** Markdown names figures by bare filename, so they resolve against their document. */
   assetUrl: (documentId: string, name: string) =>
-    `/api/documents/${encodeURIComponent(documentId)}/assets/${encodeURIComponent(name)}`,
+    apiUrl(documentPath(documentId, `/assets/${encodeURIComponent(name)}`)),
 };
 
 /* ── Jobs ─────────────────────────────────────────────────────────────────── */
+
+const jobPath = (jobId: string, rest = '') => `/api/jobs/${encodeURIComponent(jobId)}${rest}`;
 
 export const jobs = {
   create: (input: { documentId: string; operation: Operation } & OperationInputs) =>
     request<{ job: ProcessingJob }>('/api/jobs', { method: 'POST', body: input }),
 
+  /** Progress only. Results can be large, so they are never fetched while polling. */
   status: (jobId: string, signal?: AbortSignal) =>
-    request<JobStatusResponse>(`/api/jobs/${encodeURIComponent(jobId)}`, { signal }),
+    request<JobStatusResponse>(jobPath(jobId, '?result=false'), { signal }),
 
-  list: (params: { documentId?: string; status?: string; limit?: number } = {}) =>
-    request<ListResponse<ProcessingJob>>(`/api/jobs${queryString(params)}`),
+  result: (jobId: string, signal?: AbortSignal) => request<JobStatusResponse>(jobPath(jobId), { signal }),
+
+  cancel: (jobId: string) => request<{ job: ProcessingJob }>(jobPath(jobId, '/cancel'), { method: 'POST' }),
+
+  retry: (jobId: string) => request<{ job: ProcessingJob }>(jobPath(jobId, '/retry'), { method: 'POST' }),
 };
 
 /* ── Split (interactive retrieval) ────────────────────────────────────────── */
@@ -262,6 +226,24 @@ export const jobs = {
 export const split = {
   query: (input: { documentId: string; query: string; limit?: number }) =>
     request<SplitQueryResponse>('/api/split', { method: 'POST', body: input }),
+};
+
+/* ── Account ──────────────────────────────────────────────────────────────── */
+
+export const apiKeys = {
+  list: () => request<{ data: ApiKey[] }>('/api/keys'),
+  create: (input: { name: string; expiresInDays: number | null }) =>
+    request<CreateApiKeyResponse>('/api/keys', { method: 'POST', body: input }),
+  revoke: (id: string) => request<void>(`/api/keys/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+};
+
+export const schemas = {
+  list: () => request<{ data: ExtractionSchema[] }>('/api/schemas'),
+  create: (input: { name: string; fields: SchemaField[] }) =>
+    request<ExtractionSchema>('/api/schemas', { method: 'POST', body: input }),
+  update: (id: string, input: { name: string; fields: SchemaField[] }) =>
+    request<ExtractionSchema>(`/api/schemas/${encodeURIComponent(id)}`, { method: 'PUT', body: input }),
+  remove: (id: string) => request<void>(`/api/schemas/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 };
 
 /* ── Projects ─────────────────────────────────────────────────────────────── */

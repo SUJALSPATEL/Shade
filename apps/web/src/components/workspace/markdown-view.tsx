@@ -36,6 +36,7 @@ type Block =
   | { kind: 'image'; alt: string; src: string }
   | { kind: 'page'; page: number }
   | { kind: 'code'; text: string }
+  | { kind: 'quote'; text: string }
   | { kind: 'hr' };
 
 const IMAGE_LINE = /^!\[([^\]]*)\]\(([^)\s]+)\)$/;
@@ -43,6 +44,7 @@ const PAGE_MARKER = /^<!--\s*page:\s*(\d+)\s*-->$/;
 const HEADING = /^(#{1,6})\s+(.*)$/;
 const BULLET = /^\s*[-*+]\s+(.*)$/;
 const ORDERED = /^\s*\d+[.)]\s+(.*)$/;
+const QUOTE = /^>\s?(.*)$/;
 const FENCE = /^```/;
 const HR = /^\s*(?:-\s*){3,}$|^\s*(?:\*\s*){3,}$|^\s*(?:_\s*){3,}$/;
 
@@ -85,6 +87,18 @@ export function parseMarkdown(source: string): Block[] {
       }
       index += 1; // consume the closing fence (or run off the end)
       blocks.push({ kind: 'code', text: body.join('\n') });
+      continue;
+    }
+
+    if (QUOTE.test(trimmed)) {
+      const body: string[] = [];
+      while (index < lines.length) {
+        const match = QUOTE.exec(lineAt(index).trim());
+        if (!match) break;
+        body.push(match[1] ?? '');
+        index += 1;
+      }
+      blocks.push({ kind: 'quote', text: body.join(' ') });
       continue;
     }
 
@@ -165,6 +179,7 @@ function startsBlock(trimmed: string, raw: string): boolean {
   return (
     PAGE_MARKER.test(trimmed) ||
     FENCE.test(trimmed) ||
+    QUOTE.test(trimmed) ||
     HEADING.test(trimmed) ||
     HR.test(trimmed) ||
     IMAGE_LINE.test(trimmed) ||
@@ -219,7 +234,7 @@ function parseAlignments(line: string): Align[] {
  * next turns every snake_case identifier in a paragraph into mangled prose. The
  * generator only ever emits `*…*`, so nothing is lost by requiring it.
  */
-const INLINE = /(\*\*[^*\n]+\*\*|\*[^*\n]+\*|`[^`\n]+`|\[[^\]\n]+\]\([^)\s]+\))/g;
+const INLINE = /(\\[!-/:-@[-`{-~]|\*\*[^*\n]+\*\*|\*[^*\n]+\*|`[^`\n]+`|\[[^\]\n]+\]\([^)\s]+\))/g;
 
 function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
@@ -229,13 +244,15 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
 
   INLINE.lastIndex = 0;
   while ((match = INLINE.exec(text)) !== null) {
-    if (match.index > cursor) nodes.push(text.slice(cursor, match.index));
+    if (match.index > cursor) nodes.push(plain(text.slice(cursor, match.index)));
 
     const token = match[0];
     const id = `${keyPrefix}-i${key}`;
     key += 1;
 
-    if (token.startsWith('**')) {
+    if (token.startsWith('\\')) {
+      nodes.push(token.slice(1));
+    } else if (token.startsWith('**')) {
       nodes.push(<strong key={id}>{token.slice(2, -2)}</strong>);
     } else if (token.startsWith('*')) {
       nodes.push(<em key={id}>{token.slice(1, -1)}</em>);
@@ -260,8 +277,13 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
     cursor = match.index + token.length;
   }
 
-  if (cursor < text.length) nodes.push(text.slice(cursor));
+  if (cursor < text.length) nodes.push(plain(text.slice(cursor)));
   return nodes;
+}
+
+/** Undoes the writer's one HTML escape, which stops documents forging page markers. */
+function plain(text: string): string {
+  return text.replaceAll('&lt;', '<');
 }
 
 /**
@@ -323,13 +345,16 @@ function renderBlock(
 
     case 'list': {
       const items = block.items.map((item, itemIndex) => (
-        <li key={itemIndex}>{renderInline(item, `${key}-${itemIndex}`)}</li>
+        <li key={itemIndex}>
+          {renderInline(item.replace(/^\[( |x)\] /, (_, mark) => (mark === 'x' ? '☑ ' : '☐ ')), `${key}-${itemIndex}`)}
+        </li>
       ));
       return block.ordered ? <ol>{items}</ol> : <ul>{items}</ul>;
     }
 
     case 'table':
       return (
+        <div className="overflow-x-auto">
         <table>
           <thead>
             <tr>
@@ -361,6 +386,7 @@ function renderBlock(
             ))}
           </tbody>
         </table>
+        </div>
       );
 
     case 'image': {
@@ -384,6 +410,8 @@ function renderBlock(
         </pre>
       );
 
+    case 'quote':
+      return <blockquote>{renderInline(block.text, key)}</blockquote>;
     case 'hr':
       return <hr />;
 

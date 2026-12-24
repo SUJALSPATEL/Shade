@@ -62,7 +62,8 @@ export function Dialog({
         // A column with a scrolling body: a dialog whose content is taller than
         // the viewport must scroll *inside* the panel, or the header and the
         // action row scroll away with it and the buttons become unreachable.
-        'm-auto flex max-h-[calc(100dvh-3rem)] w-[calc(100vw-2rem)] flex-col',
+        // Only while open: a bare `flex` would defeat the browser's hiding of closed dialogs.
+        'm-auto max-h-[calc(100dvh-3rem)] w-[calc(100vw-2rem)] flex-col open:flex',
         'rounded-[var(--radius-panel)] border border-line bg-overlay p-0',
         'text-ink shadow-[0_24px_64px_-16px_rgba(0,0,0,0.7)]',
         'backdrop:bg-black/60 backdrop:backdrop-blur-[2px]',

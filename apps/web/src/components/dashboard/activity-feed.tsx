@@ -136,6 +136,9 @@ const ACTIVITY_TONES: Record<ActivityType, string> = {
   DOCUMENT_PARSED: 'text-accent-bright',
   DOCUMENT_EXTRACTED: 'text-positive',
   DOCUMENT_SPLIT: 'text-[var(--color-chunk-list)]',
+  DOCUMENT_CLASSIFIED: 'text-info',
+  JOB_STARTED: 'text-ink-muted',
+  JOB_CANCELLED: 'text-ink-muted',
   JOB_FAILED: 'text-danger',
 };
 

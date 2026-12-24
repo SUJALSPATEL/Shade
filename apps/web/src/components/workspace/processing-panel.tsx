@@ -1,6 +1,6 @@
 'use client';
 
-import { formatBytes, OPERATION_STAGES, type Operation, type ProcessingJob } from '@shade/shared';
+import { formatBytes, JOB_STAGE_LABELS, OPERATION_STAGES, type JobStage, type Operation, type ProcessingJob } from '@shade/shared';
 import { Button } from '@/components/ui/button';
 import { IndeterminateBar, Progress, StageProgress } from '@/components/ui/progress';
 import { cn } from '@/lib/cn';
@@ -23,7 +23,8 @@ export type ProcessingFailure = {
   /** Whether offering "Try again" is honest. */
   retryable: boolean;
   /** The stage the job died on, when it got far enough to have one. */
-  stage?: string | null;
+  stage?: JobStage | null;
+  hint?: string | null;
 } | null;
 
 export function ProcessingPanel({
@@ -80,10 +81,9 @@ export function ProcessingPanel({
         >
           <p className="text-[0.8125rem] font-medium text-danger">{failure.message}</p>
           {failure.stage ? (
-            <p className="mt-1 text-xs text-ink-muted">
-              Failed during <span className="font-mono">{failure.stage.toLowerCase()}</span>.
-            </p>
+            <p className="mt-1 text-xs text-ink-muted">Stopped at: {JOB_STAGE_LABELS[failure.stage]}.</p>
           ) : null}
+          {failure.hint ? <p className="mt-1 text-xs text-ink-muted">{failure.hint}</p> : null}
           {onRetry && failure.retryable ? (
             <Button variant="secondary" size="sm" className="mt-3" onClick={onRetry}>
               Try again

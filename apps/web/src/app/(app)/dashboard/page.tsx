@@ -116,7 +116,7 @@ export default function DashboardPage() {
             title="Recent documents"
             description="The last six you added."
             action={
-              <Link href="/history">
+              <Link href="/documents">
                 <Button variant="ghost" size="sm">
                   View all
                 </Button>

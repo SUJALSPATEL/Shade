@@ -54,7 +54,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex min-h-dvh bg-canvas">
       <Sidebar
-        className="hidden lg:flex"
+        className="sticky top-0 hidden h-dvh lg:flex"
         user={session?.user ?? null}
         onNewDocument={() => setNewOpen(true)}
       />
