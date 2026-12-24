@@ -185,7 +185,31 @@ test('schemas are validated in both forms', async () => {
     schemaName: 'extraction',
     fields: [{ type: 'number', name: 'total', required: true }, { type: 'date', name: 'due' }, { type: 'array<string>', name: 'tags' }],
   });
-  assert.match((await extract({ jsonSchema: { properties: { a: { $ref: '#/x' } } } })).body.error.details['extractInput.jsonSchema'], /\$ref/);
+
+  // As Pydantic writes nested models, nullable ones included.
+  const party = { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] };
+  const withRefs = {
+    $defs: { Party: party, Role: { type: 'string', enum: ['buyer'] } },
+    properties: {
+      parties: { type: 'array', items: { $ref: '#/$defs/Party' } },
+      agent: { anyOf: [{ $ref: '#/$defs/Party' }, { type: 'null' }], default: null, description: 'Who signs' },
+      role: { allOf: [{ $ref: '#/$defs/Role' }] },
+    },
+  };
+  const referenced = await extract({ jsonSchema: withRefs });
+  const name = [{ type: 'string', name: 'name', required: true }];
+  assert.deepEqual((dispatcher.for(referenced.body.job.id)[0]?.input as { fields: unknown }).fields, [
+    { type: 'array<object>', fields: name, name: 'parties' },
+    { type: 'object', fields: name, description: 'Who signs', name: 'agent' },
+    { type: 'enum', options: ['buyer'], name: 'role' },
+  ]);
+
+  const rejected = async (schema: unknown) => (await extract({ jsonSchema: schema })).body.error.details['extractInput.jsonSchema'];
+  assert.match(await rejected({ properties: { a: { $ref: '#/x' } } }), /\$ref/);
+  assert.match(await rejected({ $defs: { A: { $ref: '#/$defs/A' } }, properties: { a: { $ref: '#/$defs/A' } } }), /\$ref/);
+  assert.match(await rejected({ $defs: { A: { type: 'object', properties: { a: { $ref: '#/$defs/A' } } } }, properties: { a: { $ref: '#/$defs/A' } } }), /nesting/);
+  const wide = (next: string) => ({ type: 'object', properties: Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`f${i}`, { $ref: `#/$defs/${next}` }])) });
+  assert.match(await rejected({ $defs: { A: wide('B'), B: wide('C'), C: wide('D'), D: wide('A') }, ...wide('A') }), /at most 128/);
   assert.equal((await alice.call('POST', '/api/schemas', { name: 'Parties', fields: [nested] })).status, 201);
   assert.equal((await alice.call('GET', '/api/schemas')).body.data.length, 1);
 });
