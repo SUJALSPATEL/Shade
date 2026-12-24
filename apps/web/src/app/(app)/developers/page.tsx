@@ -158,7 +158,27 @@ function Quickstart() {
 
   const steps = [
     {
-      title: 'Upload and parse',
+      title: 'Command line',
+      code: `export SHADE_BASE_URL=${origin}
+export SHADE_API_KEY=shade_…
+
+npx shade parse report.pdf
+npx shade parse documents.zip --output ./context`,
+    },
+    {
+      title: 'Agents (MCP)',
+      code: `{
+  "mcpServers": {
+    "shade": {
+      "command": "npx",
+      "args": ["shade", "mcp"],
+      "env": { "SHADE_BASE_URL": "${origin}", "SHADE_API_KEY": "shade_…" }
+    }
+  }
+}`,
+    },
+    {
+      title: 'HTTP: upload and parse',
       code: `export SHADE_API_KEY=shade_…
 
 # 1. Reserve an upload
@@ -166,9 +186,8 @@ curl -s ${origin}/api/uploads/presign \\
   -H "Authorization: Bearer $SHADE_API_KEY" -H "Content-Type: application/json" \\
   -d "{\\"filename\\":\\"report.pdf\\",\\"mimeType\\":\\"application/pdf\\",\\"sizeBytes\\":$(wc -c < report.pdf)}"
 
-# 2. Send the file to "uploadUrl", with the "headers" from the reply
-curl -X PUT "$UPLOAD_URL" -H "Authorization: Bearer $SHADE_API_KEY" \\
-  -H "Content-Type: application/pdf" --data-binary @report.pdf
+# 2. Send the file to "uploadUrl" from the reply. The URL is signed, so it takes no key
+curl -X PUT "$UPLOAD_URL" -H "Content-Type: application/pdf" --data-binary @report.pdf
 
 # 3. Start the job
 curl -s ${origin}/api/documents \\
@@ -176,14 +195,14 @@ curl -s ${origin}/api/documents \\
   -d "{\\"ticketId\\":\\"$TICKET_ID\\",\\"operation\\":\\"PARSE\\"}"`,
     },
     {
-      title: 'Wait, then read the Markdown',
+      title: 'HTTP: wait, then read the Markdown',
       code: `curl -s "${origin}/api/jobs/$JOB_ID?result=false" -H "Authorization: Bearer $SHADE_API_KEY"
 
 curl -s "${origin}/api/documents/$DOCUMENT_ID/markdown?profile=agent" \\
   -H "Authorization: Bearer $SHADE_API_KEY" -H "Accept: text/markdown"`,
     },
     {
-      title: 'Find passages',
+      title: 'HTTP: find passages',
       code: `curl -s ${origin}/api/split \\
   -H "Authorization: Bearer $SHADE_API_KEY" -H "Content-Type: application/json" \\
   -d "{\\"documentId\\":\\"$DOCUMENT_ID\\",\\"query\\":\\"termination and notice period\\"}"`,
