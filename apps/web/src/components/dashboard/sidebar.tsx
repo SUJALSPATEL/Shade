@@ -47,6 +47,20 @@ const NAV: NavItem[] = [
     ),
   },
   {
+    href: '/documents',
+    label: 'Documents',
+    match: ['/documents'],
+    icon: (
+      <path
+        d="M5.5 3h5.6L15 6.9V16a1 1 0 0 1-1 1H5.5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM11 3v4h4M7.2 10.5h5.6M7.2 13.3h3.6"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    ),
+  },
+  {
     href: '/projects',
     label: 'Projects',
     match: ['/projects'],
@@ -81,6 +95,34 @@ const NAV: NavItem[] = [
         />
         <path d="M16.6 2.6v3.1h-3.1" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
       </>
+    ),
+  },
+  {
+    href: '/developers',
+    label: 'Developers',
+    match: ['/developers'],
+    icon: (
+      <path
+        d="m7 6.5-3.5 3.5L7 13.5M13 6.5l3.5 3.5-3.5 3.5M11.3 4.8 8.7 15.2"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    ),
+  },
+  {
+    href: '/settings',
+    label: 'Settings',
+    match: ['/settings'],
+    icon: (
+      <path
+        d="M3.5 6.5h7M14 6.5h2.5M3.5 13.5H6M9.5 13.5h7M12.2 4.8a1.7 1.7 0 1 1 0 3.4 1.7 1.7 0 0 1 0-3.4ZM7.8 11.8a1.7 1.7 0 1 1 0 3.4 1.7 1.7 0 0 1 0-3.4Z"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     ),
   },
 ];
