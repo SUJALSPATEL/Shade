@@ -1,47 +1,26 @@
-"""Object storage adapters.
+"""Object storage shared with the API.
 
-The worker owns two directions of storage traffic:
-
-* **reading** the raw upload the API placed in the shared object store, using the
-  ``storageKey`` on the job envelope;
-* **writing** the artifacts it produces (Markdown, JSON, figure assets) and
-  reporting their keys back to the API.
-
-Both are expressed as protocols so the local filesystem adapter used in
-development can be swapped for S3/MinIO without touching a single processor. The
-node API and the worker must agree on the key space — they point at the same
-bucket/root — which is why keys are built by the *processors* from the envelope
-and never invented by the adapter.
-
-Security note
--------------
-Storage keys arrive over the wire, so every adapter that maps a key onto a
-filesystem path must sanitise it. :class:`LocalStorageWriter` refuses traversal
-components outright and then re-checks the resolved path against the root, so a
-key like ``../../etc/passwd`` fails closed rather than escaping the storage root.
+Keys arrive over the wire, so every adapter validates them, and the filesystem
+adapter also checks that the resolved path is still inside its root.
 """
 
 from __future__ import annotations
 
 import os
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Protocol
 
-__all__ = [
-    "LocalStorageReader",
-    "LocalStorageWriter",
-    "S3StorageWriter",
-    "StorageError",
-    "StorageReader",
-    "StorageWriter",
-    "UnsafeStorageKeyError",
-    "WrittenObject",
-]
+from .config import Settings
 
 
 class StorageError(RuntimeError):
     """Raised when a storage operation could not be completed."""
+
+
+class ObjectMissingError(StorageError):
+    """The key does not exist, which a retry will not change."""
 
 
 class UnsafeStorageKeyError(StorageError):
@@ -57,30 +36,12 @@ class WrittenObject:
     mime_type: str
 
 
-@runtime_checkable
-class StorageReader(Protocol):
-    """Read access to the shared object store."""
+class Storage(Protocol):
+    """The object store shared with the API. Keys are chosen by the callers."""
 
-    def read(self, key: str) -> bytes:
-        """Return the bytes at ``key``, raising :class:`StorageError` if absent."""
-        ...
+    def read(self, key: str) -> bytes: ...
 
-    def exists(self, key: str) -> bool:
-        """Whether ``key`` resolves to a readable object."""
-        ...
-
-
-@runtime_checkable
-class StorageWriter(Protocol):
-    """Write access to the shared object store."""
-
-    def write(self, key: str, data: bytes, mime_type: str) -> WrittenObject:
-        """Persist ``data`` at ``key`` and describe what was written."""
-        ...
-
-    def write_text(self, key: str, text: str, mime_type: str) -> WrittenObject:
-        """UTF-8 encode ``text`` and persist it — the common case for artifacts."""
-        ...
+    def write(self, key: str, data: bytes, mime_type: str) -> WrittenObject: ...
 
 
 # ── Key sanitisation ────────────────────────────────────────────────────────
@@ -149,8 +110,13 @@ def _resolve_within_root(root: Path, key: str) -> Path:
 # ── Local filesystem adapter ────────────────────────────────────────────────
 
 
-class LocalStorageReader:
-    """Read adapter over a directory tree, used by development and tests."""
+class LocalStorage:
+    """A directory tree shared with the API, for development and single-host use.
+
+    Writes land in a uniquely named sibling and are renamed into place, so a
+    killed worker never leaves a half-written artifact and two attempts at one
+    key cannot interleave.
+    """
 
     def __init__(self, root: str | os.PathLike[str]) -> None:
         self.root = Path(root)
@@ -160,91 +126,76 @@ class LocalStorageReader:
         try:
             return path.read_bytes()
         except FileNotFoundError as exc:
-            raise StorageError(f"object not found: {key!r}") from exc
+            raise ObjectMissingError(f"object not found: {key!r}") from exc
         except OSError as exc:
             raise StorageError(f"could not read object {key!r}: {exc}") from exc
 
-    def exists(self, key: str) -> bool:
-        try:
-            return _resolve_within_root(self.root, key).is_file()
-        except UnsafeStorageKeyError:
-            return False
-
-
-class LocalStorageWriter:
-    """Write adapter over a directory tree (``WORKER_STORAGE_ROOT``).
-
-    Keys map to paths beneath the root one-for-one. Writes are atomic per object:
-    bytes go to a sibling temporary file that is then ``os.replace``-d into
-    place, so a killed worker never leaves a half-written artifact for the API to
-    serve.
-    """
-
-    def __init__(self, root: str | os.PathLike[str]) -> None:
-        self.root = Path(root)
-
     def write(self, key: str, data: bytes, mime_type: str) -> WrittenObject:
         path = _resolve_within_root(self.root, key)
+        temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = path.with_name(f".{path.name}.tmp")
-            with open(temporary, "wb") as handle:
-                handle.write(data)
-                handle.flush()
-                os.fsync(handle.fileno())
+            temporary.write_bytes(data)
             os.replace(temporary, path)
         except OSError as exc:
+            temporary.unlink(missing_ok=True)
             raise StorageError(f"could not write object {key!r}: {exc}") from exc
-        return WrittenObject(
-            storage_key=key, size_bytes=len(data), mime_type=mime_type
+        return WrittenObject(key, len(data), mime_type)
+
+
+# ── S3-compatible adapter ───────────────────────────────────────────────────
+
+
+class S3Storage:
+    """Any S3-compatible store: AWS, Cloudflare R2, MinIO, or GCS with HMAC keys."""
+
+    def __init__(self, settings: Settings) -> None:
+        import boto3
+        from botocore.config import Config
+
+        if not settings.s3_bucket:
+            raise StorageError("S3_BUCKET is not configured")
+        self.bucket = settings.s3_bucket
+        self.client = boto3.client(
+            "s3",
+            region_name=settings.s3_region,
+            endpoint_url=settings.s3_endpoint or None,
+            # Empty keys fall through to the platform's own credential chain.
+            aws_access_key_id=settings.s3_access_key_id or None,
+            aws_secret_access_key=settings.s3_secret_access_key or None,
+            config=Config(
+                s3={"addressing_style": "path" if settings.s3_force_path_style else "auto"},
+                retries={"max_attempts": 4, "mode": "standard"},
+                connect_timeout=5, read_timeout=60,
+                # Newer default checksums are rejected by several compatible stores.
+                request_checksum_calculation="when_required",
+                response_checksum_validation="when_required",
+            ),
         )
 
-    def write_text(self, key: str, text: str, mime_type: str) -> WrittenObject:
-        return self.write(key, text.encode("utf-8"), mime_type)
+    def read(self, key: str) -> bytes:
+        sanitize_storage_key(key)
+        from botocore.exceptions import BotoCoreError, ClientError
 
-
-# ── S3 adapter (stub) ───────────────────────────────────────────────────────
-
-
-class S3StorageWriter:
-    """S3 / MinIO adapter — declared, not yet implemented.
-
-    The real implementation, which is why this class exists in the tree already:
-
-    1. Reads its connection settings from the shared config
-       (``S3_BUCKET``, ``S3_REGION``, ``S3_ENDPOINT``, ``S3_ACCESS_KEY_ID``,
-       ``S3_SECRET_ACCESS_KEY``, ``S3_FORCE_PATH_STYLE``) and constructs a
-       ``boto3.client("s3", ...)`` — or a single module-level client reused
-       across worker threads, which is the point of holding it on the instance.
-    2. Validates the key with :func:`sanitize_storage_key` before handing it to
-       boto3. S3 has no traversal semantics, but rejecting ``..`` keeps the key
-       space identical between the local and S3 drivers so a document processed
-       under one driver can be read back under the other.
-    3. Calls ``put_object(Bucket=..., Key=key, Body=data,
-       ContentType=mime_type)``. No public ACL: artifacts are served to the
-       browser through the API's own streaming route or a presigned GET, never
-       by making the object world-readable.
-    4. Returns a :class:`WrittenObject` whose ``size_bytes`` is the byte length
-       of ``data`` — S3's own reported size is only available on a subsequent
-       ``head_object`` and would cost a round trip the caller does not need.
-    5. Translates ``botocore`` failures into :class:`StorageError` so callers see
-       one exception vocabulary regardless of driver.
-
-    ``read``/``exists`` follow the same shape on the reader side
-    (``get_object``/``head_object``).
-    """
-
-    def __init__(self, *args: object, **kwargs: object) -> None:
-        self._args = args
-        self._kwargs = kwargs
+        try:
+            return self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read()
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in ("NoSuchKey", "404", "NotFound"):
+                raise ObjectMissingError(f"object not found: {key!r}") from exc
+            raise StorageError(f"could not read object {key!r}: {exc}") from exc
+        except BotoCoreError as exc:
+            raise StorageError(f"could not read object {key!r}: {exc}") from exc
 
     def write(self, key: str, data: bytes, mime_type: str) -> WrittenObject:
         sanitize_storage_key(key)
-        raise NotImplementedError(
-            "S3StorageWriter is a declared stub in this milestone; "
-            "set STORAGE_DRIVER=local, or implement the boto3 put_object path "
-            "described in this class's docstring."
-        )
+        from botocore.exceptions import BotoCoreError, ClientError
 
-    def write_text(self, key: str, text: str, mime_type: str) -> WrittenObject:
-        return self.write(key, text.encode("utf-8"), mime_type)
+        try:
+            self.client.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType=mime_type)
+        except (BotoCoreError, ClientError) as exc:
+            raise StorageError(f"could not write object {key!r}: {exc}") from exc
+        return WrittenObject(key, len(data), mime_type)
+
+
+def create_storage(settings: Settings) -> Storage:
+    return S3Storage(settings) if settings.storage_driver == "s3" else LocalStorage(settings.storage_root)

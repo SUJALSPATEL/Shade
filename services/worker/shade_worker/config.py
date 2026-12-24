@@ -1,136 +1,140 @@
-"""Worker configuration, read from the environment.
-
-Deliberately stdlib-only (``os.environ``) rather than pydantic-settings or
-python-dotenv: the worker is deployed as a container that receives its whole
-configuration as environment variables, and one fewer dependency is one fewer
-thing to pin and audit. For local development, export the variables or use your
-shell's ``.env`` loader — the repo-root ``.env.example`` documents them all.
-
-Every value has a sane default so ``python -m shade_worker`` starts against a
-stock local stack with no configuration at all.
-"""
+"""Worker configuration, from environment variables only."""
 
 from __future__ import annotations
 
 import os
 import socket
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping
+from typing import Any, Mapping
 
-__all__ = ["Settings"]
+__all__ = ["ConfigError", "Settings"]
 
-
-def _get(env: Mapping[str, str], name: str, default: str) -> str:
-    value = env.get(name)
-    return default if value is None or value == "" else value
+_REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
-def _get_int(env: Mapping[str, str], name: str, default: int) -> int:
-    raw = env.get(name)
-    if raw is None or raw == "":
-        return default
-    try:
-        return int(raw)
-    except ValueError as exc:
-        raise ValueError(f"{name} must be an integer, got {raw!r}") from exc
+class ConfigError(ValueError):
+    pass
 
 
-def _get_float(env: Mapping[str, str], name: str, default: float) -> float:
-    raw = env.get(name)
-    if raw is None or raw == "":
-        return default
-    try:
-        return float(raw)
-    except ValueError as exc:
-        raise ValueError(f"{name} must be a number, got {raw!r}") from exc
+def _storage_root(value: str) -> Path:
+    """Relative roots hang off the repository, as they do in the API.
 
-
-def _default_worker_id() -> str:
-    """A stable-per-process id used to name this worker's in-flight Redis list."""
-    return f"{socket.gethostname()}-{os.getpid()}"
+    Resolving against the working directory gave each process its own private
+    store, so the worker could never find what the API had written.
+    """
+    path = Path(value)
+    if path.is_absolute():
+        return path
+    base = _REPO_ROOT if (_REPO_ROOT / "package.json").is_file() else Path.cwd()
+    return (base / path).resolve()
 
 
 @dataclass(frozen=True, slots=True)
 class Settings:
-    """The worker's entire runtime configuration."""
-
-    #: Redis connection string. The queue is the only Redis consumer.
-    redis_url: str = "redis://localhost:6379"
-
-    #: The pending-jobs list the API pushes onto.
-    job_queue: str = "shade:jobs"
-
-    #: Shared secret presented as ``X-Worker-Token`` on every internal callback.
-    worker_shared_token: str = "dev-worker-token-replace-me"
-
-    #: Number of consumer threads. Each thread reserves at most one job.
-    concurrency: int = 2
-
-    #: Blocking-pop timeout. Also the shutdown latency upper bound.
-    poll_timeout_seconds: int = 5
-
-    #: Which processor implementation the registry resolves. ``mock`` maps to the
-    #: deterministic fixture engine; anything else must be registered first.
-    processor_engine: str = "mock"
-
-    #: Reported in ``metadata.version`` for every result.
-    processor_version: str = "0.1.0"
-
-    #: Root the local storage adapter writes under. Must match the API's
-    #: ``STORAGE_LOCAL_ROOT`` for the two processes to share an object store.
-    storage_root: Path = field(default_factory=lambda: Path("./.data/storage"))
-
-    #: The API's own public URL — the fallback when an envelope omits a callback
-    #: base URL.
-    api_public_url: str = "http://localhost:4000"
-
+    environment: str = "development"
     log_level: str = "INFO"
+    worker_id: str = ""
 
-    #: Delivery attempts after which a job is copied to the dead-letter list.
-    max_attempts: int = 3
+    redis_url: str = "redis://localhost:6379"
+    job_queue: str = "shade:jobs"
+    poll_timeout_seconds: int = 5
+    #: Consumer *processes*. PDFium is not thread-safe, and a crash in native
+    #: code must not take other jobs with it.
+    concurrency: int = 1
 
-    #: Seconds slept between stages when the filename carries ``__slow__``.
-    slow_stage_seconds: float = 0.75
+    api_url: str = "http://localhost:4000"
+    worker_token: str = "dev-worker-token-replace-me"
 
-    #: Identifies this process in Redis list names and in log lines.
-    worker_id: str = field(default_factory=_default_worker_id)
+    storage_driver: str = "local"
+    storage_root: Path = _REPO_ROOT / ".data" / "storage"
+    s3_bucket: str = ""
+    s3_region: str = "us-east-1"
+    s3_endpoint: str = ""
+    s3_access_key_id: str = ""
+    s3_secret_access_key: str = ""
+    s3_force_path_style: bool = True
+
+    max_pages: int = 1000
+    max_document_bytes: int = 52_428_800
+    job_timeout_seconds: int = 900
+    shutdown_grace_seconds: float = 8.0
+    ocr_enabled: bool = True
+    page_previews: bool = True
+
+    #: "" (extraction disabled), "anthropic" or "openai-compatible".
+    llm_provider: str = ""
+    llm_model: str = ""
+    llm_api_key: str = ""
+    llm_base_url: str = ""
+    llm_timeout_seconds: float = 120.0
+    llm_max_retries: int = 2
 
     @property
     def dead_letter_queue(self) -> str:
-        """Where jobs land after ``max_attempts`` failures or a bad envelope."""
-        return f"{self.job_queue}:failed"
-
-    @property
-    def processing_queue(self) -> str:
-        """This worker's in-flight list — the reliable-queue ack surface."""
-        return f"{self.job_queue}:processing:{self.worker_id}"
+        return f"{self.job_queue}:rejected"
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":
-        """Build settings from ``env`` (defaults to ``os.environ``)."""
-        source: Mapping[str, str] = os.environ if env is None else env
-        storage_root = _get(
-            source,
-            "WORKER_STORAGE_ROOT",
-            # The API names the same directory STORAGE_LOCAL_ROOT; fall back to it
-            # so a single .env serves both planes.
-            _get(source, "STORAGE_LOCAL_ROOT", "./.data/storage"),
+        source = os.environ if env is None else env
+
+        def text(name: str, default: str) -> str:
+            return source.get(name) or default
+
+        def number(name: str, default: Any, kind: type = int) -> Any:
+            raw = source.get(name)
+            if not raw:
+                return default
+            try:
+                value = kind(raw)
+            except ValueError as exc:
+                raise ConfigError(f"{name} must be a number, got {raw!r}") from exc
+            if value < 0:
+                raise ConfigError(f"{name} must not be negative")
+            return value
+
+        def flag(name: str, default: bool) -> bool:
+            raw = source.get(name)
+            return default if not raw else raw.strip().lower() in ("1", "true", "yes", "on")
+
+        provider = text("LLM_PROVIDER", "").strip().lower()
+        if provider not in ("", "anthropic", "openai-compatible"):
+            raise ConfigError("LLM_PROVIDER must be empty, 'anthropic' or 'openai-compatible'")
+        driver = text("STORAGE_DRIVER", "local")
+        if driver not in ("local", "s3"):
+            raise ConfigError("STORAGE_DRIVER must be 'local' or 's3'")
+
+        settings = cls(
+            environment=text("NODE_ENV", "development"),
+            log_level=text("LOG_LEVEL", "info").upper(),
+            worker_id=text("WORKER_ID", f"{socket.gethostname()}-{os.getpid()}"),
+            redis_url=text("REDIS_URL", cls.__dataclass_fields__["redis_url"].default),
+            job_queue=text("SHADE_JOB_QUEUE", "shade:jobs"),
+            poll_timeout_seconds=max(1, number("WORKER_POLL_TIMEOUT_SECONDS", 5)),
+            concurrency=max(1, number("WORKER_CONCURRENCY", 1)),
+            api_url=text("API_INTERNAL_URL", text("API_PUBLIC_URL", "http://localhost:4000")).rstrip("/"),
+            worker_token=text("WORKER_SHARED_TOKEN", "dev-worker-token-replace-me"),
+            storage_driver=driver,
+            storage_root=_storage_root(text("STORAGE_LOCAL_ROOT", "./.data/storage")),
+            s3_bucket=text("S3_BUCKET", ""),
+            s3_region=text("S3_REGION", "us-east-1"),
+            s3_endpoint=text("S3_ENDPOINT", ""),
+            s3_access_key_id=text("S3_ACCESS_KEY_ID", ""),
+            s3_secret_access_key=text("S3_SECRET_ACCESS_KEY", ""),
+            s3_force_path_style=flag("S3_FORCE_PATH_STYLE", True),
+            max_pages=number("MAX_DOCUMENT_PAGES", 1000),
+            max_document_bytes=number("MAX_UPLOAD_BYTES", 52_428_800),
+            job_timeout_seconds=number("WORKER_JOB_TIMEOUT_SECONDS", 900),
+            shutdown_grace_seconds=number("WORKER_SHUTDOWN_GRACE_SECONDS", 8.0, float),
+            ocr_enabled=flag("WORKER_OCR", True),
+            page_previews=flag("WORKER_PAGE_PREVIEWS", True),
+            llm_provider=provider,
+            llm_model=text("LLM_MODEL", ""),
+            llm_api_key=text("LLM_API_KEY", ""),
+            llm_base_url=text("LLM_BASE_URL", "").rstrip("/"),
+            llm_timeout_seconds=number("LLM_TIMEOUT_SECONDS", 120.0, float),
+            llm_max_retries=number("LLM_MAX_RETRIES", 2),
         )
-        return cls(
-            redis_url=_get(source, "REDIS_URL", "redis://localhost:6379"),
-            job_queue=_get(source, "SHADE_JOB_QUEUE", "shade:jobs"),
-            worker_shared_token=_get(
-                source, "WORKER_SHARED_TOKEN", "dev-worker-token-replace-me"
-            ),
-            concurrency=_get_int(source, "WORKER_CONCURRENCY", 2),
-            poll_timeout_seconds=_get_int(source, "WORKER_POLL_TIMEOUT_SECONDS", 5),
-            processor_engine=_get(source, "PROCESSOR_ENGINE", "mock"),
-            processor_version=_get(source, "PROCESSOR_VERSION", "0.1.0"),
-            storage_root=Path(storage_root),
-            api_public_url=_get(source, "API_PUBLIC_URL", "http://localhost:4000"),
-            log_level=_get(source, "LOG_LEVEL", "INFO").upper(),
-            max_attempts=_get_int(source, "WORKER_MAX_ATTEMPTS", 3),
-            slow_stage_seconds=_get_float(source, "WORKER_SLOW_STAGE_SECONDS", 0.75),
-            worker_id=_get(source, "WORKER_ID", _default_worker_id()),
-        )
+        if settings.environment == "production" and "replace-me" in settings.worker_token:
+            raise ConfigError("WORKER_SHARED_TOKEN still holds the development placeholder.")
+        return settings

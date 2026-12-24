@@ -1,221 +1,108 @@
-"""Parse processor — the full document-understanding pipeline, mocked.
-
-The real pipeline (fetch → decode → layout → text → tables → images → structure
-→ markdown → json → persist) is walked stage by stage with genuine progress
-reporting, so the UI, the queue and the storage layer are all exercised exactly
-as they will be with a real engine. What is mocked is only the *content*: the
-regions, the text, the figure and the structure all come from
-``shade_worker.fixtures``, which is a port of the shared TS fixture.
-
-Swapping in a real engine means replacing the bodies between ``FETCHING`` and
-``STRUCTURE``. The ``MARKDOWN``, ``JSON`` and ``PERSISTING`` stages are already
-engine-independent — ``markdown.render_markdown`` consumes the structure, not the
-raw chunks — so a real engine inherits correct Markdown for free as long as it
-produces a ``StructuredDocument``.
-
-``input.extractImages`` and ``input.keepFurniture`` are accepted and echoed in the
-input validation, but the mock ignores them: the shared TS engine always emits
-the same fixture regardless, and diverging here would break the "same document
-either plane" guarantee. A real engine reads both.
-"""
+"""Parse a PDF and store everything derived from it."""
 
 from __future__ import annotations
 
-from ..fixtures import (
-    ASSET_DIR,
-    DOCUMENT_AUTHOR,
-    DOCUMENT_SUMMARY,
-    DOCUMENT_TITLE,
-    FIGURE_ASSET_NAME,
-    FIGURE_CAPTION,
-    PAGE_GEOMETRY,
-    build_chunks,
-    build_figure_svg,
-    build_structured_document,
-)
-from ..markdown import markdown_byte_length, render_markdown
+import logging
+import time
+from datetime import datetime, timezone
+from typing import Callable
+
+from pydantic import ValidationError
+
+from ..config import Settings
+from ..engine.pipeline import ENGINE_NAME, ENGINE_VERSION, Asset, DocumentError, parse_pdf
+from ..engine.render import render
 from ..models import (
-    MIME_JSON,
-    MIME_MARKDOWN,
-    MIME_SVG,
-    ArtifactReport,
-    AssetDescriptor,
-    DocumentChunk,
-    JobDocumentSummary,
-    JobMetrics,
-    Operation,
-    ParseJobInput,
-    ParseResult,
-    ProcessingOutput,
-    to_wire_json,
+    MIME_JSON, MIME_MARKDOWN, STAGE_PERCENT, ArtifactReport, AssetDescriptor, DocumentDescriptor, JobDocumentSummary,
+    JobEnvelope, JobMetrics, ParseJobInput, ParseResult, ProcessorMetadata, to_wire_json,
 )
-from ..storage import WrittenObject
-from .base import DocumentProcessor, ProcessingContext, ProcessorFailure, build_document_descriptor
+from ..storage import ObjectMissingError, Storage
 
-__all__ = ["ParseProcessor"]
+logger = logging.getLogger(__name__)
 
-#: Mime type of the figure the mock emits.
-_SVG_MIME = MIME_SVG
+Report = Callable[[str, int, str | None], None]
 
 
-class ParseProcessor(DocumentProcessor):
-    """Convert a document into clean Markdown and structured JSON."""
-
-    @property
-    def operation(self) -> Operation:
-        return "PARSE"
-
-    def process(self, ctx: ProcessingContext) -> ProcessingOutput:
-        document = ctx.envelope.document
-        options = ctx.envelope.input
-        if not isinstance(options, ParseJobInput):
-            # The envelope validated as a job; reaching here means the API paired
-            # a PARSE operation with a non-parse input, which is a contract bug
-            # rather than a document problem.
-            raise ProcessorFailure.of(
-                "INTERNAL_ERROR",
-                "This job is missing the parse options the processor requires.",
-                retryable=False,
-                detail=f"expected ParseJobInput, received {type(options).__name__}",
-            )
-
-        prefix = ctx.artifact_prefix
-
-        # ── FETCHING: the bytes. The mock never reads them, but the read is
-        # attempted so the storage adapter and its authorisation are exercised
-        # on every job rather than only in production.
-        ctx.stage("ACCEPTED", f"Accepted parse job for {document.filename}.")
-        raw = ctx.read_raw()
-        ctx.stage(
-            "FETCHING",
-            f"Fetched {document.size_bytes:,} bytes of {document.mime_type}."
-            if raw is None
-            else f"Fetched {len(raw):,} bytes of {document.mime_type}.",
-        )
-
-        # ── PARSING: decode the container. This is where a real engine discovers
-        # that a PDF is encrypted or damaged.
-        ctx.assert_not_marked_corrupt("PARSING")
-        ctx.stage("PARSING", "Decoded the PDF object graph and page tree.")
-
-        # ── LAYOUT / TEXT / TABLES / IMAGES: the content-understanding stages.
-        ctx.stage("LAYOUT", f"Segmented {len(PAGE_GEOMETRY)} pages into regions.")
-        chunks: list[DocumentChunk] = build_chunks()
-        ctx.stage("TEXT", f"Recovered text for {len(chunks)} regions.")
-        structured = build_structured_document()
-        ctx.stage(
-            "TABLES",
-            f"Recovered {len(structured.tables)} table with {len(structured.tables[0].rows)} rows.",
-        )
-        svg = build_figure_svg()
-        ctx.stage("IMAGES", f"Extracted 1 figure asset ({FIGURE_ASSET_NAME}).")
-
-        # ── STRUCTURE: regions into a section tree. Everything downstream
-        # consumes this, which is why it is the last engine-specific stage.
-        ctx.stage(
-            "STRUCTURE",
-            f"Assembled {len(structured.sections)} sections from the region tree.",
-        )
-
-        # ── MARKDOWN: the primary output, generated from the structure.
-        markdown = render_markdown(
-            structured,
-            # Relative to document.md's own directory, so the image link still
-            # resolves when the two artifacts are downloaded together.
-            asset_paths={FIGURE_ASSET_NAME: f"{ASSET_DIR}/{FIGURE_ASSET_NAME}"},
-            asset_captions={FIGURE_ASSET_NAME: FIGURE_CAPTION},
-        )
-        markdown_bytes = markdown_byte_length(markdown)
-        ctx.stage("MARKDOWN", f"Rendered {markdown_bytes:,} bytes of Markdown.")
-
-        # ── JSON: the machine-oriented view of the same structure.
-        result = ParseResult(
-            document=build_document_descriptor(
-                ctx,
-                page_count=len(PAGE_GEOMETRY),
-                title=DOCUMENT_TITLE,
-                author=DOCUMENT_AUTHOR,
-            ),
-            chunks=chunks,
-            json_=structured,
-            assets=[
-                AssetDescriptor(
-                    name=FIGURE_ASSET_NAME,
-                    # Document-scoped (see `asset_prefix`), so a redelivery
-                    # overwrites the same object rather than accumulating one
-                    # per run. The Markdown's relative link stays `assets/...`
-                    # because the API rewrites it to an authenticated endpoint
-                    # when it renders the artifact.
-                    storage_key=f"{ctx.asset_prefix}/{FIGURE_ASSET_NAME}",
-                    mime_type=_SVG_MIME,
-                    page_number=3,
-                    width=480,
-                    height=210,
-                    caption=FIGURE_CAPTION,
-                )
-            ],
-            metadata=self.metadata(ctx),
-        )
-        ctx.stage("JSON", "Serialised the structured document tree.")
-
-        # ── PERSISTING: write every artifact, then describe it.
-        markdown_object = ctx.writer.write_text(
-            f"{prefix}/document.md", markdown, MIME_MARKDOWN
-        )
-        json_object = ctx.writer.write_text(
-            f"{prefix}/document.json", to_wire_json(result), MIME_JSON
-        )
-        asset_object = ctx.writer.write_text(
-            f"{ctx.asset_prefix}/{FIGURE_ASSET_NAME}", svg, _SVG_MIME
-        )
-        asset_artifacts = [
-            _artifact("ASSET", asset_object, label=FIGURE_ASSET_NAME)
-        ]
-        artifacts = [
-            _artifact("MARKDOWN", markdown_object),
-            _artifact("JSON", json_object),
-            *asset_artifacts,
-        ]
-        ctx.stage(
-            "PERSISTING", f"Wrote {len(artifacts)} artifacts under {prefix}/."
-        )
-
-        ctx.stage("DONE", "Parse complete.")
-
-        return ProcessingOutput(
-            artifacts=artifacts,
-            document=JobDocumentSummary(
-                page_count=len(PAGE_GEOMETRY),
-                title=DOCUMENT_TITLE,
-                author=DOCUMENT_AUTHOR,
-                summary=DOCUMENT_SUMMARY,
-            ),
-            metrics=JobMetrics(
-                chunk_count=len(chunks),
-                asset_count=len(asset_artifacts),
-                table_count=len(structured.tables),
-                markdown_bytes=markdown_bytes,
-            ),
-            metadata=result.metadata,
-            result=result,
-        )
+def load_result(storage: Storage, key: str) -> ParseResult:
+    try:
+        return ParseResult.model_validate_json(storage.read(key))
+    except ObjectMissingError as exc:
+        raise DocumentError("SOURCE_EXPIRED", "The parsed result is no longer available. Upload the document again.") from exc
+    except ValidationError as exc:
+        raise DocumentError("PROCESSOR_ERROR", "The stored parse was written by an incompatible version. Parse the document again.") from exc
 
 
-def _artifact(
-    artifact_type: str, written: WrittenObject, *, label: str | None = None
-) -> ArtifactReport:
-    """Turn a storage write into the report the API records.
+def parse_document(
+    envelope: JobEnvelope, settings: Settings, storage: Storage, report: Report
+) -> tuple[ParseResult, list[ArtifactReport], JobDocumentSummary, JobMetrics]:
+    started = time.monotonic()
+    options = envelope.input if isinstance(envelope.input, ParseJobInput) else ParseJobInput()
+    source = envelope.document
+    report("FETCHING", STAGE_PERCENT["FETCHING"], None)
+    if source.storage_key is None:
+        raise DocumentError("SOURCE_EXPIRED", "The uploaded file has been deleted. Upload the document again.")
+    try:
+        data = storage.read(source.storage_key)
+    except ObjectMissingError as exc:
+        raise DocumentError("SOURCE_EXPIRED", "The uploaded file is no longer available. Upload the document again.") from exc
+    if len(data) > settings.max_document_bytes:
+        raise DocumentError("FILE_TOO_LARGE", f"This file is larger than the {settings.max_document_bytes // 1_048_576} MB limit.")
 
-    ``label`` is passed only for assets, so the non-asset reports omit the key
-    entirely rather than sending ``label: null`` — matching the optional field in
-    the shared ``ArtifactReport`` type.
-    """
-    kwargs: dict[str, object] = {
-        "type": artifact_type,
-        "storage_key": written.storage_key,
-        "mime_type": written.mime_type,
-        "size_bytes": written.size_bytes,
-    }
-    if label is not None:
-        kwargs["label"] = label
-    return ArtifactReport(**kwargs)  # type: ignore[arg-type]
+    prefix = f"artifacts/{envelope.document_id}/{envelope.job_id}"
+    artifacts: list[ArtifactReport] = []
+
+    def store(kind: str, name: str, body: bytes, mime_type: str, label: str) -> None:
+        written = storage.write(f"{prefix}/{name}", body, mime_type)
+        artifacts.append(ArtifactReport(type=kind, storage_key=written.storage_key, mime_type=mime_type, size_bytes=written.size_bytes, label=label))
+
+    figures: list[AssetDescriptor] = []
+
+    def keep(asset: Asset) -> None:
+        if asset.kind == "page":
+            store("PAGE_IMAGE", f"pages/{asset.name}", asset.data, asset.mime_type, asset.name)
+            return
+        store("ASSET", f"assets/{asset.name}", asset.data, asset.mime_type, asset.name)
+        figures.append(AssetDescriptor(
+            name=asset.name, mime_type=asset.mime_type, page_number=asset.page_number,
+            width=asset.width, height=asset.height, caption=asset.caption,
+        ))
+
+    first, last = STAGE_PERCENT["PARSING"], STAGE_PERCENT["LAYOUT"]
+    stages = {"layout": "LAYOUT", "figures": "IMAGES", "structure": "STRUCTURE"}
+
+    def progress(phase: str, done: int, total: int) -> None:
+        if phase == "read":
+            report("PARSING", first + (last - first) * done // max(1, total), f"Read page {done} of {total}")
+        else:
+            report(stages[phase], STAGE_PERCENT[stages[phase]], None)
+
+    parsed = parse_pdf(
+        data, max_pages=settings.max_pages, extract_images=options.extract_images, keep_furniture=options.keep_furniture,
+        previews=settings.page_previews, ocr_enabled=settings.ocr_enabled, progress=progress, sink=keep,
+    )
+
+    report("MARKDOWN", STAGE_PERCENT["MARKDOWN"], None)
+    result = ParseResult(
+        document=DocumentDescriptor(
+            id=envelope.document_id, filename=source.filename, mime_type=source.mime_type, size_bytes=len(data),
+            page_count=len(parsed.pages), title=parsed.title, author=parsed.author,
+        ),
+        pages=parsed.pages, chunks=parsed.chunks, sections=parsed.sections, assets=figures, warnings=parsed.warnings,
+        metadata=ProcessorMetadata(
+            engine=ENGINE_NAME, version=ENGINE_VERSION, duration_ms=int((time.monotonic() - started) * 1000),
+            processed_at=datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+        ),
+    )
+    report("PERSISTING", STAGE_PERCENT["PERSISTING"], None)
+    markdown = parsed.markdown.encode()
+    store("MARKDOWN", "document.md", markdown, MIME_MARKDOWN, "standard")
+    for profile in ("agent", "compact", "full"):
+        store("MARKDOWN", f"document.{profile}.md", render(parsed.chunks, profile).encode(), MIME_MARKDOWN, profile)
+    store("JSON", "document.json", to_wire_json(result).encode(), MIME_JSON, "document")
+
+    summary = JobDocumentSummary(page_count=len(parsed.pages), title=parsed.title, author=parsed.author, summary=parsed.summary)
+    metrics = JobMetrics(
+        chunk_count=len(parsed.chunks), asset_count=len(figures), table_count=sum(c.type == "table" for c in parsed.chunks),
+        markdown_bytes=len(markdown), scanned_pages=sum(p.kind == "scanned" for p in parsed.pages),
+    )
+    return result, artifacts, summary, metrics

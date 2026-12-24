@@ -1,52 +1,106 @@
-"""Processing operations.
-
-Each module here implements one operation behind the
-:class:`~shade_worker.processors.base.DocumentProcessor` ABC. ``registry`` maps
-``PROCESSOR_ENGINE`` + ``Operation`` onto an implementation and is the only
-supported way to add one.
-
-``base`` is the interesting module: it documents the pipeline stages, defines the
-context a processor is given, and states the two properties every implementation
-must have — idempotence (redelivery is expected) and determinism (the same
-envelope must produce the same bytes).
-"""
+"""What each operation does. ``run`` is the only entry point."""
 
 from __future__ import annotations
 
-from .base import (
-    FAIL_MARKER,
-    MOCK_ENGINE,
-    SLOW_MARKER,
-    STAGE_PERCENT,
-    DocumentProcessor,
-    ProcessingContext,
-    ProcessorFailure,
-)
-from .extract import ExtractProcessor
-from .parse import ParseProcessor
-from .registry import (
-    EngineRegistryError,
-    UnknownOperationError,
-    available_engines,
-    get_processor,
-    register_engine,
-)
-from .split import SplitProcessor
+import json
+import time
+from datetime import datetime, timezone
+from typing import Callable
 
-__all__ = [
-    "DocumentProcessor",
-    "EngineRegistryError",
-    "ExtractProcessor",
-    "FAIL_MARKER",
-    "MOCK_ENGINE",
-    "ParseProcessor",
-    "ProcessingContext",
-    "ProcessorFailure",
-    "SLOW_MARKER",
-    "STAGE_PERCENT",
-    "SplitProcessor",
-    "UnknownOperationError",
-    "available_engines",
-    "get_processor",
-    "register_engine",
-]
+from ..config import Settings
+from ..engine.pipeline import ENGINE_NAME, ENGINE_VERSION, DocumentError
+from ..extraction.service import extract
+from ..llm import LLMProvider, ProviderError, create_provider
+from ..models import (
+    MIME_JSON, ArtifactReport, ClassifyJobInput, ExtractJobInput, JobDocumentSummary, JobEnvelope, JobMetadata,
+    JobMetrics, ParseResult, ProcessingOutput, SchemaField, to_wire,
+)
+from ..storage import Storage
+from .parse import load_result, parse_document
+
+__all__ = ["DocumentError", "ProviderError", "run"]
+
+#: ``report(stage, percent, message)``. Raises when the job must stop.
+Report = Callable[[str, int, str | None], None]
+
+
+def run(
+    envelope: JobEnvelope, settings: Settings, storage: Storage, report: Report,
+    *, provider: Callable[[Settings], LLMProvider] = create_provider,
+) -> ProcessingOutput:
+    """Do the work of one job. Stores every artifact before returning.
+
+    Extraction and classification read the stored parse when there is one, so
+    they still work after the source file has been deleted. Otherwise the
+    document is parsed first and both results are reported.
+    """
+    started = time.monotonic()
+    needs_model = isinstance(envelope.input, (ExtractJobInput, ClassifyJobInput))
+    # Fail on a missing provider before spending minutes parsing.
+    model = provider(settings) if needs_model else None
+
+    artifacts: list[ArtifactReport] = []
+    if envelope.document.parse_key:
+        report("FETCHING", 5, None)
+        result = load_result(storage, envelope.document.parse_key)
+        summary, metrics = _describe(result)
+    else:
+        scale = 0.5 if needs_model else 1.0
+        parsed = parse_document(envelope, settings, storage, lambda stage, pct, note: report(stage, int(pct * scale), note))
+        result, artifacts, summary, metrics = parsed
+
+    engine, version = ENGINE_NAME, ENGINE_VERSION
+    if model is not None:
+        report("EXTRACTING", 50, None)
+        artifact, usage = _with_model(envelope, result, model, storage, report)
+        artifacts.append(artifact)
+        metrics.input_tokens, metrics.output_tokens = usage.input_tokens, usage.output_tokens
+        engine, version = usage.provider, usage.model
+    return ProcessingOutput(
+        artifacts=artifacts, document=summary, metrics=metrics,
+        metadata=JobMetadata(engine=engine, version=version, duration_ms=int((time.monotonic() - started) * 1000)),
+    )
+
+
+def _with_model(envelope: JobEnvelope, result: ParseResult, model: LLMProvider, storage: Storage, report: Report):
+    def advance(done: int, total: int) -> None:
+        report("EXTRACTING", 50 + int(38 * done / total), f"Read part {done} of {total}" if total > 1 else None)
+
+    job = envelope.input
+    prefix = f"artifacts/{envelope.document_id}/{envelope.job_id}"
+    if isinstance(job, ExtractJobInput):
+        found = extract(result.chunks, job.fields, job.schema_name, model, progress=advance)
+        body, name, label = to_wire(found), "extraction.json", "extraction"
+    else:
+        assert isinstance(job, ClassifyJobInput)
+        choices = "; ".join(f"{c.name}: {c.description}" if c.description else c.name for c in job.classes)
+        question = SchemaField(
+            name="class", type="enum", options=[c.name for c in job.classes],
+            description=f"The one class that best describes the whole document. Quote the passage that shows it. Leave empty if none fits. Classes: {choices}",
+        )
+        found = extract(result.chunks, [question], "classification", model, progress=advance)
+        decision = found.fields[0]
+        body = {
+            "schemaVersion": 1, "label": found.data["class"], "status": decision.status,
+            "evidence": to_wire(decision.evidence) if decision.evidence else None,
+            "alternatives": decision.alternatives, "classes": [to_wire(c) for c in job.classes],
+            "warnings": found.warnings, "usage": to_wire(found.usage),
+        }
+        name, label = "classification.json", "classification"
+    body["createdAt"] = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    report("PERSISTING", 92, None)
+    written = storage.write(f"{prefix}/{name}", json.dumps(body, ensure_ascii=False).encode(), MIME_JSON)
+    return ArtifactReport(type="JSON", storage_key=written.storage_key, mime_type=MIME_JSON, size_bytes=written.size_bytes, label=label), found.usage
+
+
+def _describe(result: ParseResult) -> tuple[JobDocumentSummary, JobMetrics]:
+    return (
+        JobDocumentSummary(page_count=len(result.pages), title=result.document.title, author=result.document.author),
+        JobMetrics(
+            chunk_count=len(result.chunks), asset_count=len(result.assets),
+            table_count=sum(c.type == "table" for c in result.chunks),
+            scanned_pages=sum(p.kind == "scanned" for p in result.pages),
+        ),
+    )
+
+
