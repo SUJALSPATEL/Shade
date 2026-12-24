@@ -20,6 +20,8 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "openapi": "npm run openapi -w @shade/api",
+    "bench:split": "tsx packages/shared/bench/split.ts",
+    "bench:parse": "cd services/worker && python -m benchmarks.run",
     "lint": "npm run lint -w @shade/web",
     "db:migrate": "npm run db:migrate -w @shade/api",
     "db:seed": "npm run db:seed -w @shade/api",
