@@ -198,7 +198,7 @@ test('schemas are validated in both forms', async () => {
   };
   const referenced = await extract({ jsonSchema: withRefs });
   const name = [{ type: 'string', name: 'name', required: true }];
-  assert.deepEqual((dispatcher.for(referenced.body.job.id)[0]?.input as { fields: unknown }).fields, [
+  assert.deepEqual((dispatcher.for(referenced.body.job.id)[0]!.input as { fields: unknown }).fields, [
     { type: 'array<object>', fields: name, name: 'parties' },
     { type: 'object', fields: name, description: 'Who signs', name: 'agent' },
     { type: 'enum', options: ['buyer'], name: 'role' },

@@ -48,6 +48,8 @@ export function Dialog({
   }, [open]);
 
   return (
+    // Clicking the backdrop is a shortcut: Escape and the buttons close the dialog too.
+    // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions
     <dialog
       ref={ref}
       onClose={onClose}

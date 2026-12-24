@@ -90,6 +90,7 @@ export function safeName(name: string): string {
     .split(/[\\/]+/)
     .map((part) =>
       part
+        // oxlint-disable-next-line no-control-regex -- control characters are what this removes
         .replace(/[\u0000-\u001f<>:"|?*]/g, '_')
         .replace(/^[. ]+|[. ]+$/g, '')
         .slice(0, 120)

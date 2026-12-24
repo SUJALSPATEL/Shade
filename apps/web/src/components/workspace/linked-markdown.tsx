@@ -72,6 +72,8 @@ export function LinkedMarkdown({
         return (
           <div key={first.chunk_id} className="[contain-intrinsic-size:auto_4rem] [content-visibility:auto]">
             {segment.before.trim() ? <MarkdownView markdown={segment.before} className="max-w-none" /> : null}
+            {/* A pointer shortcut. The Blocks tab offers the same selection as real buttons. */}
+            {/* oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions */}
             <div
               ref={selected ? selectedRef : undefined}
               onClick={(event) => {

@@ -24,13 +24,13 @@
     "fastify": "^5.2.1",
     "ioredis": "^5.4.2",
     "pg": "^8.13.1",
+    "tsx": "^4.19.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.10.7",
     "@types/pg": "^8.11.10",
     "ts-json-schema-generator": "^3.0.0",
-    "tsx": "^4.19.2",
     "typescript": "^5.7.3"
   }
 }

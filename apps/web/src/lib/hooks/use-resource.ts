@@ -45,7 +45,9 @@ export function useResource<T>(
   // Holding it in a ref keeps the effect keyed on `key` alone — otherwise every
   // render would restart the request.
   const fetcherRef = useRef(fetcher);
-  fetcherRef.current = fetcher;
+  useEffect(() => {
+    fetcherRef.current = fetcher;
+  });
 
   const loadedKey = useRef<string | null>(null);
 
