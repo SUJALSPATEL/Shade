@@ -11,7 +11,16 @@ from typing import Any
 
 __all__ = ["ConfigError", "Settings"]
 
-_REPO_ROOT = Path(__file__).resolve().parents[3]
+
+def _repo_root() -> Path:
+    """The repository in a checkout; the working directory when installed elsewhere, as in the container."""
+    for parent in Path(__file__).resolve().parents:
+        if (parent / "package.json").is_file():
+            return parent
+    return Path.cwd()
+
+
+_REPO_ROOT = _repo_root()
 
 
 class ConfigError(ValueError):
@@ -27,8 +36,7 @@ def _storage_root(value: str) -> Path:
     path = Path(value)
     if path.is_absolute():
         return path
-    base = _REPO_ROOT if (_REPO_ROOT / "package.json").is_file() else Path.cwd()
-    return (base / path).resolve()
+    return (_REPO_ROOT / path).resolve()
 
 
 @dataclass(frozen=True, slots=True)

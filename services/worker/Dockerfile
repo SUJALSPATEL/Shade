@@ -6,8 +6,8 @@ WORKDIR /app
 COPY services/worker/requirements.txt ./
 RUN pip install -r requirements.txt
 COPY services/worker/shade_worker shade_worker
-# Loads the OCR models once, so a missing one fails the build and not a job.
-RUN python -c "from shade_worker.engine.ocr import _engine; _engine()"
+# Starts the program and loads the OCR models, so a problem fails the build and not a job.
+RUN python -m shade_worker --version && python -c "from shade_worker.engine.ocr import _engine; _engine()"
 
 # The same user id as `node` in the API image: they share /data with STORAGE_DRIVER=local.
 RUN useradd --uid 1000 --create-home shade && mkdir -p /data && chown shade:shade /data
