@@ -25,6 +25,11 @@ export function hashSessionToken(token: string): string {
   return createHmac('sha256', config.auth.secret).update(token).digest('hex');
 }
 
+/** The prefix makes a leaked key recognisable to people and to secret scanners. */
+export function generateApiKey(): string {
+  return `shade_${randomBytes(32).toString('base64url')}`;
+}
+
 function sign(payload: string): string {
   return createHmac('sha256', config.auth.secret).update(payload).digest('base64url');
 }

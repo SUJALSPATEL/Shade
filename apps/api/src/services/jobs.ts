@@ -1,366 +1,423 @@
 import {
   DEFAULT_PARSE_INPUT,
-  DEFAULT_SPLIT_LIMIT,
   JOB_ERROR_CODES,
+  JsonSchemaError,
   OPERATION_LABELS,
-  artifactNames,
-  clampProgress,
+  fieldsFromJsonSchema,
   storageKeys,
 } from '@shade/shared';
 import type {
   ActivityType,
-  JobCompleteRequest,
-  JobEnvelope,
+  ArtifactReport,
+  JobCompleteReport,
+  JobError,
   JobErrorCode,
-  JobFailRequest,
+  JobFailReport,
   JobInput,
-  JobProgressRequest,
+  JobProgressReport,
+  JobStartResponse,
   Operation,
-  ProcessingJob,
-  SchemaField,
+  SplitJobInput,
 } from '@shade/shared';
+import { extractInputSchema, type OperationInputs } from '@shade/shared/contracts';
+import type { PoolClient } from 'pg';
 import { config } from '../config/env.js';
-import { withTransaction } from '../db/client.js';
-import {
-  createJob as insertJob,
-  findJob,
-  markJobCompleted,
-  markJobFailed,
-  markJobStarted,
-  updateJobProgress,
-} from '../db/repositories/jobs.js';
-import { upsertArtifacts } from '../db/repositories/artifacts.js';
+import { query, withTransaction } from '../db/client.js';
 import { recordActivity } from '../db/repositories/activities.js';
+import { insertArtifacts } from '../db/repositories/artifacts.js';
 import {
   findDocumentRowById,
-  updateDocumentAfterProcessing,
-  updateDocumentStatus,
+  lockDocument,
+  markDocumentParsed,
+  reflectJobStatus,
+  scheduleSourceDeletion,
+  type DocumentOwner,
 } from '../db/repositories/documents.js';
-import { consumeAnonymousQuota } from '../auth/sessions.js';
+import {
+  claimJob,
+  countActiveJobs,
+  createJob as insertJob,
+  dispatchDueJobs,
+  findDuplicateJob,
+  findExpiredLeases,
+  findJobForOwner,
+  lockJob,
+  markJobCompleted,
+  markJobEnded,
+  renewLease,
+  requeueJob,
+  type JobRow,
+} from '../db/repositories/jobs.js';
+import { consumeAnonymousQuota, refundAnonymousQuota } from '../auth/sessions.js';
 import { errors } from '../http/errors.js';
-import { buildJobEnvelope, type JobDispatcher } from '../queue/dispatcher.js';
+import type { JobDispatcher } from '../queue/dispatcher.js';
+import { getStorage } from '../storage/index.js';
+import { buildSplitResult, readParseResult } from './artifacts.js';
+import { sweepSources } from './sources.js';
 
 /**
- * Job orchestration.
+ * The job lifecycle. Every transition is a row-locked change in PostgreSQL, and
+ * each worker report is checked against the attempt it speaks for:
  *
- * This module owns the entire job state machine. The HTTP route creates a job
- * and dispatches it; the worker reports progress and completion back through
- * the internal routes, which land here. Nothing else moves a job between
- * states, which is what keeps QUEUED → PROCESSING → COMPLETED meaningful.
+ *   QUEUED ──claim──▶ PROCESSING ──complete──▶ COMPLETED
+ *     ▲                  │  │
+ *     └──retry, backoff──┘  └──▶ FAILED        cancel: QUEUED | PROCESSING ▶ CANCELLED
  */
 
-export interface JobInputs {
-  parseInput?: { extractImages: boolean; keepFurniture: boolean };
-  extractInput?: { schemaName: string; fields: SchemaField[] };
-  splitInput?: { query: string; limit: number };
-}
-
-/**
- * Normalises the optional per-operation blocks into exactly one job input,
- * matching the operation being run.
- *
- * Validating the *combination* here rather than in each route means an EXTRACT
- * job can never be dispatched with no schema, whichever endpoint created it.
- * The return type is the wire union, so the value that reaches
- * `buildJobEnvelope` is checked rather than cast into place.
- */
-export function resolveJobInput(operation: Operation, inputs: JobInputs): JobInput {
+export function resolveJobInput(operation: Operation, inputs: OperationInputs): JobInput {
   switch (operation) {
     case 'PARSE':
-      return { ...DEFAULT_PARSE_INPUT, ...(inputs.parseInput ?? {}) };
-
+      return { ...DEFAULT_PARSE_INPUT, ...inputs.parseInput };
     case 'EXTRACT': {
-      const schema = inputs.extractInput;
-      if (!schema || schema.fields.length === 0) {
-        throw errors.validation(
-          { extractInput: 'Provide a schema with at least one field to run an extraction.' },
-        );
+      const input = inputs.extractInput;
+      if (!input) throw errors.validation({ extractInput: 'Provide the fields to extract.' });
+      if (input.fields) return { schemaName: input.schemaName, fields: input.fields };
+      try {
+        const fields = fieldsFromJsonSchema(input.jsonSchema);
+        // The same limits apply to fields that arrive as JSON Schema.
+        const checked = extractInputSchema.safeParse({ schemaName: input.schemaName, fields });
+        if (!checked.success) throw new JsonSchemaError(checked.error.issues[0]?.message ?? 'Unsupported schema.');
+        return { schemaName: input.schemaName, fields };
+      } catch (error) {
+        if (error instanceof JsonSchemaError) throw errors.validation({ 'extractInput.jsonSchema': error.message });
+        throw error;
       }
-      return { schemaName: schema.schemaName, fields: schema.fields };
     }
-
-    case 'SPLIT': {
-      const query = inputs.splitInput?.query?.trim();
-      if (!query) {
-        throw errors.validation({ splitInput: 'Describe what you want to find.' });
-      }
-      return { query, limit: inputs.splitInput?.limit ?? DEFAULT_SPLIT_LIMIT };
-    }
-
-    default: {
-      // Exhaustiveness: adding an Operation without a branch is a compile error.
-      const never: never = operation;
-      throw errors.validation({ operation: `Unsupported operation: ${String(never)}` });
-    }
+    case 'SPLIT':
+      if (!inputs.splitInput) throw errors.validation({ splitInput: 'Describe what you want to find.' });
+      return inputs.splitInput;
+    case 'CLASSIFY':
+      if (!inputs.classifyInput) throw errors.validation({ classifyInput: 'Provide the classes to choose from.' });
+      return inputs.classifyInput;
   }
 }
 
-export interface CreateJobResult {
-  job: ProcessingJob;
-  envelope: JobEnvelope;
-}
-
-/**
- * Creates and dispatches a job.
- *
- * The document row is locked for the duration of the transaction so two
- * concurrent requests cannot both pass the quota check and both enqueue — the
- * compare-and-swap in `consumeAnonymousQuota` covers the counter, and the
- * row lock covers the status transition that follows it.
- */
 export async function createJobForDocument(input: {
   documentId: string;
-  owner: { userId: string | null; sessionId: string | null };
-  sessionId: string;
+  owner: DocumentOwner;
   operation: Operation;
-  inputs: JobInputs;
+  jobInput: JobInput;
   dispatcher: JobDispatcher;
-}): Promise<CreateJobResult> {
-  const jobInput = resolveJobInput(input.operation, input.inputs);
-
-  const job = await withTransaction(async (tx) => {
-    const document = await tx
-      .query<{ id: string; filename: string; storage_key: string; mime_type: string; size_bytes: string }>(
-        `SELECT id, filename, storage_key, mime_type, size_bytes
-           FROM documents
-          WHERE id = $1 AND ${input.owner.userId ? 'owner_user_id = $2' : 'owner_session_id = $2'}
-          FOR UPDATE`,
-        [input.documentId, input.owner.userId ?? input.owner.sessionId],
-      )
-      .then((result) => result.rows[0]);
-
+}): Promise<JobRow> {
+  const { owner, operation, jobInput } = input;
+  const { job, parseKey } = await withTransaction(async (tx) => {
+    const document = await lockDocument(input.documentId, owner, tx);
     if (!document) throw errors.notFound('Document');
 
-    // Enforce the anonymous first-use limit *before* any work is queued.
-    if (!input.owner.userId) {
-      const allowed = await consumeAnonymousQuota(input.sessionId, config.auth.anonymousJobQuota, tx);
-      if (!allowed) {
-        throw errors.quotaExceeded(
-          'You have used your free preview. Create an account to keep processing documents.',
-        );
-      }
+    // A double click or a client retry gets the job already doing this work.
+    const duplicate = await findDuplicateJob({ documentId: document.id, operation, jobInput }, tx);
+    if (duplicate) return { job: duplicate, parseKey: null };
+
+    if ((operation === 'PARSE' || !document.parse_job_id) && document.source_deleted_at) throw errors.sourceExpired();
+    if ((await countActiveJobs(owner, tx)) >= config.jobs.maxActivePerOwner) {
+      throw errors.rateLimited(`You have ${config.jobs.maxActivePerOwner} unfinished jobs. Wait for some to finish.`);
+    }
+    if (!owner.userId && !(await consumeAnonymousQuota(owner.sessionId ?? '', config.auth.anonymousJobQuota, tx))) {
+      throw errors.quotaExceeded('You have used your free preview. Create an account to keep processing documents.');
     }
 
     const created = await insertJob(
-      { documentId: input.documentId, operation: input.operation, jobInput },
+      { documentId: document.id, operation, jobInput, maxAttempts: config.jobs.maxAttempts },
       tx,
     );
-    await updateDocumentStatus(input.documentId, 'QUEUED', tx);
-
+    await reflectJobStatus(document.id, 'QUEUED', tx);
     await recordActivity(
       {
-        userId: input.owner.userId,
-        documentId: input.documentId,
+        userId: owner.userId,
+        projectId: document.project_id,
+        documentId: document.id,
         jobId: created.id,
-        type: 'DOCUMENT_UPLOADED',
-        message: `Started ${input.operation.toLowerCase()} on ${document.filename}`,
+        type: 'JOB_STARTED',
+        message: `${OPERATION_LABELS[operation]} started on ${document.filename}`,
       },
       tx,
     );
-
-    return { created, document };
+    const parse = document.parse_job_id
+      ? await tx.query<{ storage_key: string }>(
+          "SELECT storage_key FROM artifacts WHERE job_id = $1 AND type = 'JSON' AND label = 'document'",
+          [document.parse_job_id],
+        )
+      : null;
+    return { job: created, parseKey: parse?.rows[0]?.storage_key ?? null };
   });
 
-  const envelope = buildJobEnvelope({
-    jobId: job.created.id,
-    documentId: job.document.id,
-    operation: input.operation,
-    jobInput,
-    filename: job.document.filename,
-    mimeType: job.document.mime_type,
-    sizeBytes: Number(job.document.size_bytes),
-    storageKey: job.document.storage_key,
-  });
+  // Searching a parsed document takes milliseconds; it needs no worker.
+  if (operation === 'SPLIT' && parseKey) return completeSplitNow(job, parseKey);
 
-  // Dispatch *after* the transaction commits. Enqueuing inside it would risk a
-  // worker picking up a job whose row is not yet visible.
-  await input.dispatcher.dispatch(envelope);
-
-  return { job: job.created, envelope };
+  await dispatchNow(job.id, input.dispatcher);
+  return job;
 }
 
-/* ── Worker callbacks ────────────────────────────────────────────────────── */
+/** Best effort: if the queue is down the job stays due and the scheduler sends it. */
+async function dispatchNow(jobId: string, dispatcher: JobDispatcher): Promise<void> {
+  await withTransaction((tx) =>
+    dispatchDueJobs({ jobId, limit: 1, includeLost: false }, (envelopes) => dispatcher.send(envelopes), tx),
+  ).catch(() => undefined);
+}
 
-/**
- * QUEUED → PROCESSING.
- *
- * Called by the worker on pickup. Returns `false` when the job is not in
- * QUEUED — a redelivery, or a job already failed by the stale sweep — which
- * tells the worker to skip it rather than duplicate the work.
- */
-export async function startJob(jobId: string): Promise<boolean> {
-  const started = await markJobStarted(jobId);
-  if (started) {
-    const job = await findJob(jobId);
-    if (job) await updateDocumentStatus(job.document_id, 'PROCESSING');
+async function writeSplitResult(job: JobRow, parseKey: string): Promise<{ report: ArtifactReport; chunkCount: number }> {
+  const input = job.input as SplitJobInput;
+  const parse = await readParseResult(parseKey);
+  const body = JSON.stringify(buildSplitResult(parse, input.query, input.limit));
+  const storageKey = `${storageKeys.jobPrefix(job.document_id, job.id)}split.json`;
+  const mimeType = 'application/json; charset=utf-8';
+  const stored = await getStorage().put({ key: storageKey, body, contentType: mimeType });
+  return {
+    report: { type: 'JSON', storageKey, mimeType, sizeBytes: stored.sizeBytes, label: 'split' },
+    chunkCount: parse.chunks.length,
+  };
+}
+
+async function completeSplitNow(job: JobRow, parseKey: string): Promise<JobRow> {
+  try {
+    const { report, chunkCount } = await writeSplitResult(job, parseKey);
+    return await withTransaction(async (tx) => {
+      await insertArtifacts({ documentId: job.document_id, jobId: job.id, artifacts: [report] }, tx);
+      const done = await markJobCompleted({ jobId: job.id, metrics: { chunkCount }, engine: 'shade-api' }, tx);
+      await recordCompletion(done, tx);
+      return done;
+    });
+  } catch (error) {
+    await withTransaction((tx) =>
+      settleFailure(job, { code: 'INTERNAL_ERROR', message: 'The search could not be completed.', retryable: false }, tx),
+    );
+    throw error;
   }
-  return started;
 }
 
-export async function reportProgress(jobId: string, progress: JobProgressRequest): Promise<void> {
-  await updateJobProgress({
+/* ── Worker reports ──────────────────────────────────────────────────────── */
+
+export async function startJob(jobId: string, input: { attempt: number; workerId: string }): Promise<JobStartResponse> {
+  const { leaseSeconds } = config.worker;
+  const job = await claimJob({ jobId, ...input, leaseSeconds });
+  if (job) await reflectJobStatus(job.document_id, 'PROCESSING');
+  return { claimed: job !== null, leaseSeconds };
+}
+
+export async function heartbeat(jobId: string, report: { attempt: number } & Partial<JobProgressReport>): Promise<void> {
+  const renewed = await renewLease({
     jobId,
-    progress: clampProgress(progress.progress),
-    stage: progress.stage,
+    attempt: report.attempt,
+    leaseSeconds: config.worker.leaseSeconds,
+    progress: report.progress === undefined ? undefined : Math.round(Math.min(99, report.progress)),
+    stage: report.stage,
   });
+  if (!renewed) throw superseded();
 }
 
-/**
- * The worker's completion report.
- *
- * The worker has already written the artifact bytes to object storage; this
- * records where they landed, updates the document, and writes the history
- * entry. All of it in one transaction, so a crash cannot leave a COMPLETED job
- * whose artifacts are unrecorded.
- */
-export async function completeJob(jobId: string, report: JobCompleteRequest): Promise<void> {
-  const job = await findJob(jobId);
-  if (!job) throw errors.notFound('Job');
-  if (job.status === 'COMPLETED') return; // idempotent under redelivery
+const superseded = () => errors.conflict('This attempt no longer owns the job.');
+
+async function lockAttempt(jobId: string, attempt: number, tx: PoolClient): Promise<JobRow> {
+  const job = await lockJob(jobId, tx);
+  if (!job || job.attempts !== attempt || job.status !== 'PROCESSING') throw superseded();
+  return job;
+}
+
+export async function completeJob(jobId: string, report: JobCompleteReport): Promise<void> {
+  const found = await query<JobRow>('SELECT * FROM processing_jobs WHERE id = $1', [jobId]);
+  const current = found.rows[0];
+  if (current?.status === 'COMPLETED' && current.attempts === report.attempt) return; // the reply was lost
+  if (!current || current.attempts !== report.attempt || current.status !== 'PROCESSING') throw superseded();
+
+  const artifacts = [...report.artifacts];
+  await assertArtifactsStored(current, artifacts);
+  if (current.operation === 'SPLIT') {
+    const parseKey =
+      artifacts.find((artifact) => artifact.type === 'JSON' && artifact.label === 'document')?.storageKey ??
+      (await currentParseKey(current.document_id));
+    if (!parseKey) throw errors.validation({ artifacts: 'A split needs a parsed document.' });
+    artifacts.push((await writeSplitResult(current, parseKey)).report);
+  }
 
   await withTransaction(async (tx) => {
-    await upsertArtifacts(
-      {
-        documentId: job.document_id,
-        jobId,
-        artifacts: report.artifacts.map((artifact) => ({
-          type: artifact.type,
-          storageKey: artifact.storageKey,
-          mimeType: artifact.mimeType,
-          sizeBytes: artifact.sizeBytes,
-          label: artifact.label ?? null,
-        })),
-      },
-      tx,
-    );
-
-    await markJobCompleted(
+    const job = await lockAttempt(jobId, report.attempt, tx);
+    await insertArtifacts({ documentId: job.document_id, jobId, artifacts }, tx);
+    const { inputTokens, outputTokens, ...counts } = report.metrics;
+    const done = await markJobCompleted(
       {
         jobId,
         engine: `${report.metadata.engine}@${report.metadata.version}`,
-        // `metrics.chunks` is accepted on the wire but deliberately not stored:
-        // chunk text belongs to the JSON artifact, not to a relational row.
         metrics: {
-          chunkCount: report.metrics.chunkCount,
-          assetCount: report.metrics.assetCount,
-          tableCount: report.metrics.tableCount,
-          markdownBytes: report.metrics.markdownBytes,
-          durationMs: report.metadata.durationMs,
-          mocked: report.metadata.mocked,
+          ...counts,
+          durationMs: Math.round(report.metadata.durationMs),
+          ...(inputTokens != null ? { inputTokens } : {}),
+          ...(outputTokens != null ? { outputTokens } : {}),
         },
       },
       tx,
     );
+    if (artifacts.some((artifact) => artifact.type === 'JSON' && artifact.label === 'document')) {
+      await markDocumentParsed(
+        {
+          documentId: job.document_id,
+          jobId,
+          pageCount: report.document.pageCount,
+          title: report.document.title ?? null,
+          summary: report.document.summary ?? null,
+        },
+        tx,
+      );
+    }
+    await scheduleSourceDeletion(job.document_id, config.sourceRetention.afterSuccess, tx);
+    await recordCompletion(done, tx);
+  });
+  // The result is safe now, so the upload can go. Anything missed is swept later.
+  await sweepSources({ documentId: current.document_id }).catch(() => undefined);
+}
 
-    await updateDocumentAfterProcessing(
+async function currentParseKey(documentId: string): Promise<string | null> {
+  const result = await query<{ storage_key: string }>(
+    `SELECT a.storage_key FROM documents d JOIN artifacts a ON a.job_id = d.parse_job_id
+      WHERE d.id = $1 AND a.type = 'JSON' AND a.label = 'document'`,
+    [documentId],
+  );
+  return result.rows[0]?.storage_key ?? null;
+}
+
+/** A worker may only report files under its own job, and the ones we read back must exist. */
+async function assertArtifactsStored(job: JobRow, artifacts: ArtifactReport[]): Promise<void> {
+  const prefix = storageKeys.jobPrefix(job.document_id, job.id);
+  const outside = artifacts.find((artifact) => !artifact.storageKey.startsWith(prefix));
+  if (outside) throw errors.validation({ artifacts: `${outside.storageKey} is outside this job's folder.` });
+  const checked = artifacts.filter((artifact) => artifact.type === 'JSON' || artifact.type === 'MARKDOWN');
+  const heads = await Promise.all(checked.map((artifact) => getStorage().head(artifact.storageKey)));
+  const missing = checked.find((_, index) => !heads[index]);
+  if (missing) throw errors.validation({ artifacts: `${missing.storageKey} is not in storage.` });
+}
+
+export async function failJob(jobId: string, report: JobFailReport): Promise<void> {
+  const code = (JOB_ERROR_CODES as readonly string[]).includes(report.error.code)
+    ? (report.error.code as JobErrorCode)
+    : 'PROCESSOR_ERROR';
+  await withTransaction(async (tx) => {
+    const job = await lockAttempt(jobId, report.attempt, tx);
+    await settleFailure(job, { ...report.error, code }, tx);
+  });
+}
+
+const RETRY_BASE_SECONDS = 5;
+
+/** Retries with exponential backoff while attempts remain; otherwise the job fails for good. */
+async function settleFailure(job: JobRow, error: JobError, tx: PoolClient): Promise<void> {
+  if (error.retryable && job.attempts < job.max_attempts) {
+    const backoff = RETRY_BASE_SECONDS * 4 ** (job.attempts - 1);
+    // A worker being replaced is not a sign of trouble: hand the job over at once.
+    const delay = error.code === 'WORKER_SHUTDOWN' ? 0 : backoff * (1 + Math.random() * 0.25);
+    await requeueJob(job.id, error, delay, tx);
+    await reflectJobStatus(job.document_id, 'QUEUED', tx);
+    return;
+  }
+  await markJobEnded(job.id, 'FAILED', error, tx);
+  await reflectJobStatus(job.document_id, 'FAILED', tx);
+  await scheduleSourceDeletion(job.document_id, config.sourceRetention.afterFailure, tx);
+  const document = await findDocumentRowById(job.document_id, tx);
+  if (document?.owner_session_id) await refundAnonymousQuota(document.owner_session_id, tx);
+  await recordActivity(
+    {
+      userId: document?.owner_user_id ?? null,
+      projectId: document?.project_id ?? null,
+      documentId: job.document_id,
+      jobId: job.id,
+      type: 'JOB_FAILED',
+      message: `${OPERATION_LABELS[job.operation]} failed for ${document?.filename ?? 'document'}`,
+    },
+    tx,
+  );
+}
+
+const COMPLETION: Record<Operation, { type: ActivityType; verb: string }> = {
+  PARSE: { type: 'DOCUMENT_PARSED', verb: 'Parsed' },
+  EXTRACT: { type: 'DOCUMENT_EXTRACTED', verb: 'Extracted fields from' },
+  SPLIT: { type: 'DOCUMENT_SPLIT', verb: 'Searched' },
+  CLASSIFY: { type: 'DOCUMENT_CLASSIFIED', verb: 'Classified' },
+};
+
+async function recordCompletion(job: JobRow, tx: PoolClient): Promise<void> {
+  await reflectJobStatus(job.document_id, 'READY', tx);
+  const document = await findDocumentRowById(job.document_id, tx);
+  const { type, verb } = COMPLETION[job.operation];
+  await recordActivity(
+    {
+      userId: document?.owner_user_id ?? null,
+      projectId: document?.project_id ?? null,
+      documentId: job.document_id,
+      jobId: job.id,
+      type,
+      message: `${verb} ${document?.filename ?? 'document'}`,
+    },
+    tx,
+  );
+}
+
+/* ── Owner actions ───────────────────────────────────────────────────────── */
+
+/** Stops a job. A worker already on it learns at its next report and drops the work. */
+export async function cancelJob(jobId: string, owner: DocumentOwner): Promise<JobRow> {
+  if (!(await findJobForOwner(jobId, owner))) throw errors.notFound('Job');
+  await withTransaction(async (tx) => {
+    const job = await lockJob(jobId, tx);
+    if (!job) throw errors.notFound('Job');
+    if (job.status === 'CANCELLED') return;
+    if (job.status === 'COMPLETED' || job.status === 'FAILED') throw errors.conflict('This job has already finished.');
+    await markJobEnded(jobId, 'CANCELLED', null, tx);
+    await reflectJobStatus(job.document_id, 'UPLOADED', tx);
+    await scheduleSourceDeletion(job.document_id, config.sourceRetention.afterFailure, tx);
+    if (owner.sessionId && !owner.userId && !job.started_at) await refundAnonymousQuota(owner.sessionId, tx);
+    const document = await findDocumentRowById(job.document_id, tx);
+    await recordActivity(
       {
+        userId: owner.userId,
+        projectId: document?.project_id ?? null,
         documentId: job.document_id,
-        status: 'READY',
-        pageCount: report.document.pageCount,
-        summary: report.document.summary ?? null,
+        jobId,
+        type: 'JOB_CANCELLED',
+        message: `${OPERATION_LABELS[job.operation]} cancelled for ${document?.filename ?? 'document'}`,
       },
       tx,
     );
   });
-
-  // Activity is recorded outside the transaction: a failure to write a history
-  // line must not roll back a completed job.
-  const document = await findDocumentRowById(job.document_id);
-  await recordActivity({
-    userId: document?.owner_user_id ?? null,
-    documentId: job.document_id,
-    projectId: document?.project_id ?? null,
-    jobId,
-    type: activityTypeFor(job.operation),
-    message: activityMessageFor(job.operation, document?.filename ?? 'document'),
-  });
+  const updated = await findJobForOwner(jobId, owner);
+  if (!updated) throw errors.notFound('Job');
+  return updated;
 }
 
-export async function failJob(jobId: string, report: JobFailRequest): Promise<void> {
-  const job = await findJob(jobId);
+/** Runs a finished job's work again as a new job, keeping the old one on record. */
+export async function retryJob(jobId: string, owner: DocumentOwner, dispatcher: JobDispatcher): Promise<JobRow> {
+  const job = await findJobForOwner(jobId, owner);
   if (!job) throw errors.notFound('Job');
-  // Idempotent: a redelivered failure report, or one arriving after the stale
-  // sweep already failed the job, must not overwrite the original error.
-  if (job.status === 'FAILED' || job.status === 'COMPLETED') return;
-
-  await markJobFailed(jobId, {
-    code: normaliseJobErrorCode(report.error.code),
-    message: report.error.message,
-    retryable: report.error.retryable,
-    ...(report.error.detail ? { detail: report.error.detail } : {}),
-  });
-
-  await updateDocumentStatus(job.document_id, 'FAILED');
-
-  const document = await findDocumentRowById(job.document_id);
-  await recordActivity({
-    userId: document?.owner_user_id ?? null,
-    documentId: job.document_id,
-    projectId: document?.project_id ?? null,
-    jobId,
-    type: 'JOB_FAILED',
-    message: `${OPERATION_LABELS[job.operation]} failed for ${document?.filename ?? 'document'}`,
+  if (job.status !== 'FAILED' && job.status !== 'CANCELLED') {
+    throw errors.conflict('Only failed or cancelled jobs can be retried.');
+  }
+  return createJobForDocument({
+    documentId: job.document_id, owner, operation: job.operation, jobInput: job.input, dispatcher,
   });
 }
 
-/* ── Helpers ─────────────────────────────────────────────────────────────── */
+/* ── Scheduler ───────────────────────────────────────────────────────────── */
 
-/**
- * The worker sends the error code as a string so an older API does not reject a
- * newer worker outright. Anything unrecognised becomes PROCESSOR_ERROR, which
- * keeps the UI's error copy meaningful instead of showing a raw token.
- */
-function normaliseJobErrorCode(code: string): JobErrorCode {
-  return (JOB_ERROR_CODES as readonly string[]).includes(code)
-    ? (code as JobErrorCode)
-    : 'PROCESSOR_ERROR';
-}
-
-function activityTypeFor(operation: Operation): ActivityType {
-  switch (operation) {
-    case 'PARSE':
-      return 'DOCUMENT_PARSED';
-    case 'EXTRACT':
-      return 'DOCUMENT_EXTRACTED';
-    case 'SPLIT':
-      return 'DOCUMENT_SPLIT';
+/** Takes jobs back from workers that stopped reporting. */
+export async function recoverExpiredLeases(): Promise<number> {
+  let recovered = 0;
+  for (const { id, attempts } of await findExpiredLeases(100)) {
+    await withTransaction(async (tx) => {
+      const job = await lockJob(id, tx);
+      const expired = job?.lease_expires_at && job.lease_expires_at.getTime() < Date.now();
+      if (!job || job.status !== 'PROCESSING' || job.attempts !== attempts || !expired) return;
+      await settleFailure(
+        job,
+        { code: 'PROCESSOR_TIMEOUT', message: 'The worker processing this document stopped responding.', retryable: true },
+        tx,
+      );
+      recovered += 1;
+    });
   }
+  return recovered;
 }
 
-function activityMessageFor(operation: Operation, filename: string): string {
-  switch (operation) {
-    case 'PARSE':
-      return `Parsed ${filename}`;
-    case 'EXTRACT':
-      return `Extracted schema from ${filename}`;
-    case 'SPLIT':
-      return `Searched ${filename}`;
-  }
-}
-
-/**
- * Canonical artifact keys for an operation.
- *
- * Exported because the worker (which writes) and the API (which reads) must
- * agree exactly — they are what makes `upsertArtifacts` idempotent under
- * at-least-once delivery.
- */
-export function artifactKeyFor(
-  documentId: string,
-  operation: Operation,
-  kind: 'markdown' | 'json',
-): string {
-  const name = kind === 'markdown' ? artifactNames.markdown : jsonArtifactName(operation);
-  return storageKeys.artifact(documentId, operation, name);
-}
-
-export function jsonArtifactName(operation: Operation): string {
-  switch (operation) {
-    case 'PARSE':
-      return artifactNames.json;
-    case 'EXTRACT':
-      return 'extract.json';
-    case 'SPLIT':
-      return 'split.json';
-  }
+/** Sends jobs that are due. With an empty queue, also re-sends ones whose delivery was lost. */
+export async function dispatchDue(dispatcher: JobDispatcher): Promise<number> {
+  const includeLost = (await dispatcher.depth()) === 0;
+  return withTransaction((tx) =>
+    dispatchDueJobs({ limit: 100, includeLost }, (envelopes) => dispatcher.send(envelopes), tx),
+  );
 }

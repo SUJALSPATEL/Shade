@@ -1,6 +1,21 @@
+import {
+  DeleteObjectCommand,
+  DeleteObjectsCommand,
+  GetObjectCommand,
+  HeadObjectCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  S3Client,
+  type GetObjectCommandOutput,
+} from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { Readable } from 'node:stream';
 import { config } from '../config/env.js';
 import {
+  ObjectNotFoundError,
+  ObjectTooLargeError,
   StorageError,
+  assertSafeKey,
   type ObjectStream,
   type PutObjectInput,
   type StorageService,
@@ -9,79 +24,136 @@ import {
 } from './types.js';
 
 /**
- * S3 / MinIO adapter — interface complete, implementation deferred.
- *
- * This class exists now, rather than as a comment, so the boundary is real:
- * the shape of every call the rest of the API makes against storage is already
- * fixed and already compiled. Filling it in is a change to this one file.
- *
- * To finish it (next milestone):
- *
- *   1. `npm i @aws-sdk/client-s3 @aws-sdk/s3-request-presigner -w @shade/api`
- *   2. Build a `S3Client` from `config.storage.s3` — note `forcePathStyle` must
- *      be true for MinIO and false for real S3.
- *   3. `put`             → `PutObjectCommand({ Bucket, Key, Body, ContentType })`
- *   4. `get`             → `GetObjectCommand` + `transformToByteArray()`
- *   5. `getStream`       → `GetObjectCommand` + `response.Body` (an IncomingMessage)
- *   6. `head`            → `HeadObjectCommand`; map a 404/NotFound to `null`
- *   7. `delete`          → `DeleteObjectCommand`
- *   8. `createUploadTarget` → `getSignedUrl(client, new PutObjectCommand({...}),
- *      { expiresIn })`. Unlike the local adapter this returns a real target, so
- *      the presign service stops falling back to the API-mediated path.
- *
- * Everything else — key layout, ownership checks, artifact metadata, the
- * storage rule that keeps bytes out of PostgreSQL — is already in place and
- * does not change.
+ * S3-compatible storage: AWS S3, Cloudflare R2, MinIO, Google Cloud Storage in
+ * interoperability mode. Browsers upload straight to the bucket, which needs a
+ * CORS rule allowing PUT from the web origin.
  */
-
-const NOT_IMPLEMENTED_MESSAGE =
-  'The S3 storage adapter is not implemented in this milestone. Set STORAGE_DRIVER=local, or complete apps/api/src/storage/s3.ts (see the class docstring for the exact steps).';
-
 export class S3Storage implements StorageService {
   readonly driver = 's3' as const;
+  private readonly bucket = config.storage.s3.bucket;
+  private readonly client: S3Client;
 
   constructor() {
-    // Fail loudly and early rather than at the first upload: a misconfigured
-    // bucket should surface at boot, not three requests into a user's session.
-    if (!config.storage.s3.bucket) {
-      throw new StorageError('S3_BUCKET is not configured', '');
+    const { region, endpoint, accessKeyId, secretAccessKey, forcePathStyle } = config.storage.s3;
+    this.client = new S3Client({
+      region,
+      forcePathStyle,
+      ...(endpoint ? { endpoint } : {}),
+      // Without explicit keys the SDK uses its normal chain (instance roles).
+      ...(accessKeyId ? { credentials: { accessKeyId, secretAccessKey } } : {}),
+      // The newer default checksums are rejected by several S3-compatible stores.
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
+    });
+  }
+
+  private target(key: string): { Bucket: string; Key: string } {
+    assertSafeKey(key);
+    return { Bucket: this.bucket, Key: key };
+  }
+
+  async put(input: PutObjectInput): Promise<StoredObject> {
+    const body = Buffer.from(input.body);
+    await this.client
+      .send(new PutObjectCommand({ ...this.target(input.key), Body: body, ContentType: input.contentType }))
+      .catch((error) => this.fail(error, input.key));
+    return { key: input.key, sizeBytes: body.length, lastModified: new Date() };
+  }
+
+  /** Only used when a client uploads through the API although the bucket could take it directly. */
+  async putStream(input: { key: string; stream: Readable; contentType: string; maxBytes: number }): Promise<StoredObject> {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of input.stream as AsyncIterable<Buffer>) {
+      size += chunk.length;
+      if (size > input.maxBytes) throw new ObjectTooLargeError(input.key, input.maxBytes);
+      chunks.push(chunk);
+    }
+    return this.put({ key: input.key, body: Buffer.concat(chunks), contentType: input.contentType });
+  }
+
+  private read(key: string, range?: string): Promise<GetObjectCommandOutput> {
+    return this.client
+      .send(new GetObjectCommand({ ...this.target(key), ...(range ? { Range: range } : {}) }))
+      .catch((error) => this.fail(error, key));
+  }
+
+  private async readAll(key: string, range?: string): Promise<Buffer> {
+    const { Body } = await this.read(key, range);
+    return Body ? Buffer.from(await Body.transformToByteArray()) : Buffer.alloc(0);
+  }
+
+  get(key: string): Promise<Buffer> {
+    return this.readAll(key);
+  }
+
+  getStart(key: string, length: number): Promise<Buffer> {
+    return this.readAll(key, `bytes=0-${length - 1}`);
+  }
+
+  async getStream(key: string): Promise<ObjectStream> {
+    const { Body, ContentLength } = await this.read(key);
+    if (!(Body instanceof Readable)) throw new StorageError('Object has no readable body', key);
+    return { stream: Body, sizeBytes: ContentLength ?? 0 };
+  }
+
+  async head(key: string): Promise<StoredObject | null> {
+    try {
+      const found = await this.client.send(new HeadObjectCommand(this.target(key)));
+      return { key, sizeBytes: found.ContentLength ?? 0, lastModified: found.LastModified ?? null };
+    } catch (error) {
+      if (isMissing(error)) return null;
+      return this.fail(error, key);
     }
   }
 
-  private notImplemented(operation: string): never {
-    throw new StorageError(`${operation}: ${NOT_IMPLEMENTED_MESSAGE}`, '');
+  async delete(key: string): Promise<void> {
+    await this.client.send(new DeleteObjectCommand(this.target(key))).catch((error) => this.fail(error, key));
   }
 
-  async put(_input: PutObjectInput): Promise<StoredObject> {
-    this.notImplemented('put');
+  async deletePrefix(prefix: string): Promise<void> {
+    if (!prefix.endsWith('/')) throw new StorageError('A prefix must end in "/"', prefix);
+    assertSafeKey(prefix.slice(0, -1));
+    try {
+      for (;;) {
+        // Always the first page: the previous one has just been deleted.
+        const page = await this.client.send(new ListObjectsV2Command({ Bucket: this.bucket, Prefix: prefix }));
+        const keys = (page.Contents ?? []).flatMap(({ Key }) => (Key ? [{ Key }] : []));
+        if (keys.length === 0) return;
+        const result = await this.client.send(
+          new DeleteObjectsCommand({ Bucket: this.bucket, Delete: { Objects: keys, Quiet: true } }),
+        );
+        if (result.Errors?.length) throw new Error(result.Errors[0]?.Message ?? 'some objects were not deleted');
+        if (!page.IsTruncated) return;
+      }
+    } catch (error) {
+      this.fail(error, prefix);
+    }
   }
 
-  async get(_key: string): Promise<Buffer> {
-    this.notImplemented('get');
+  /** The signature covers the declared length, so the bucket refuses any other size. */
+  async createUploadTarget(input: { key: string; contentType: string; expiresInSeconds: number; sizeBytes: number }): Promise<UploadTarget> {
+    const url = await getSignedUrl(
+      this.client,
+      new PutObjectCommand({ ...this.target(input.key), ContentType: input.contentType, ContentLength: input.sizeBytes }),
+      { expiresIn: input.expiresInSeconds, signableHeaders: new Set(['content-type', 'content-length']) },
+    );
+    return {
+      url,
+      method: 'PUT',
+      headers: { 'content-type': input.contentType },
+      expiresAt: new Date(Date.now() + input.expiresInSeconds * 1000),
+    };
   }
 
-  async getStream(_key: string): Promise<ObjectStream> {
-    this.notImplemented('getStream');
+  private fail(error: unknown, key: string): never {
+    if (error instanceof StorageError) throw error;
+    if (isMissing(error)) throw new ObjectNotFoundError(key);
+    throw new StorageError(`Object storage request failed: ${(error as Error).name}`, key, { cause: error });
   }
+}
 
-  async head(_key: string): Promise<StoredObject | null> {
-    this.notImplemented('head');
-  }
-
-  async exists(_key: string): Promise<boolean> {
-    this.notImplemented('exists');
-  }
-
-  async delete(_key: string): Promise<void> {
-    this.notImplemented('delete');
-  }
-
-  async createUploadTarget(_input: {
-    key: string;
-    contentType: string;
-    expiresInSeconds: number;
-    maxBytes: number;
-  }): Promise<UploadTarget | null> {
-    this.notImplemented('createUploadTarget');
-  }
+function isMissing(error: unknown): boolean {
+  const { name, $metadata } = error as { name?: string; $metadata?: { httpStatusCode?: number } };
+  return name === 'NoSuchKey' || name === 'NotFound' || $metadata?.httpStatusCode === 404;
 }

@@ -1,7 +1,7 @@
 import { newId } from '@shade/shared';
-import type { DocumentStatus, DocumentSummary, DocumentWithJob, ProcessingJob } from '@shade/shared';
+import type { DocumentStatus, DocumentSummary, DocumentWithJob } from '@shade/shared';
 import { query, type Queryable } from '../client.js';
-import { toJob, type JobRowWithDocument } from './jobs.js';
+import { toJob, type JobRow } from './jobs.js';
 
 /**
  * Document persistence.
@@ -22,7 +22,11 @@ export interface DocumentRow {
   size_bytes: string | number;
   page_count: number | null;
   status: DocumentStatus;
+  title: string | null;
   summary: string | null;
+  parse_job_id: string | null;
+  source_expires_at: Date | null;
+  source_deleted_at: Date | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -36,15 +40,12 @@ export function toDocument(row: DocumentRow): DocumentSummary {
     sizeBytes: Number(row.size_bytes),
     pageCount: row.page_count,
     status: row.status,
+    sourceAvailable: row.source_deleted_at === null,
+    title: row.title,
     summary: row.summary,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
   };
-}
-
-/** The raw storage pointer, available only to server-side callers. */
-export function storageKeyOf(row: DocumentRow): string {
-  return row.storage_key;
 }
 
 export interface DocumentOwner {
@@ -122,80 +123,45 @@ export async function findDocumentRow(
  * one — means a request-path call site cannot silently lose its ownership
  * check by passing `undefined`.
  */
-export async function findDocumentRowById(documentId: string): Promise<DocumentRow | null> {
-  const result = await query<DocumentRow>('SELECT d.* FROM documents d WHERE d.id = $1', [
+export async function findDocumentRowById(documentId: string, db: Queryable = { query }): Promise<DocumentRow | null> {
+  const result = await db.query<DocumentRow>('SELECT d.* FROM documents d WHERE d.id = $1', [
     documentId,
   ]);
   return result.rows[0] ?? null;
 }
 
-/**
- * Document plus its most recent job, in one round trip.
- *
- * `DISTINCT ON` is the PostgreSQL idiom for "latest row per group" and is
- * markedly cheaper here than a correlated subquery per document.
- */
+const JOB_COLUMNS = ['id', 'document_id', 'operation', 'status', 'progress', 'stage', 'error', 'metrics', 'engine', 'attempts', 'max_attempts', 'created_at', 'started_at', 'completed_at'] as const;
+
+/** Documents with their latest job, in one query. */
+const SELECT_WITH_JOB = `
+  SELECT d.*, ${JOB_COLUMNS.map((column) => `j.${column} AS job_${column}`).join(', ')}
+    FROM documents d
+    LEFT JOIN LATERAL (
+      SELECT * FROM processing_jobs pj
+       WHERE pj.document_id = d.id
+       ORDER BY pj.created_at DESC
+       LIMIT 1
+    ) j ON true`;
+
+function toDocumentWithJob(row: Record<string, unknown>): DocumentWithJob {
+  const job = Object.fromEntries(JOB_COLUMNS.map((column) => [column, row[`job_${column}`]]));
+  return {
+    ...toDocument(row as unknown as DocumentRow),
+    latestJob: job.id ? toJob(job as unknown as JobRow) : null,
+  };
+}
+
 export async function findDocumentWithJob(
   documentId: string,
   owner: DocumentOwner,
 ): Promise<DocumentWithJob | null> {
   const clause = ownerClause(owner, 2);
-  // Typed as a loose row: this select is a document *plus* flattened lateral
-  // columns, and `rowsToJobShape` is the single place that knows the aliases.
   const result = await query<Record<string, unknown>>(
-    `SELECT d.*,
-            j.id            AS job_id,
-            j.document_id   AS job_document_id,
-            j.operation     AS job_operation,
-            j.status        AS job_status,
-            j.progress      AS job_progress,
-            j.stage         AS job_stage,
-            j.input         AS job_input,
-            j.error         AS job_error,
-            j.metrics       AS job_metrics,
-            j.engine        AS job_engine,
-            j.attempts      AS job_attempts,
-            j.created_at    AS job_created_at,
-            j.started_at    AS job_started_at,
-            j.completed_at  AS job_completed_at
-       FROM documents d
-       LEFT JOIN LATERAL (
-         SELECT * FROM processing_jobs pj
-          WHERE pj.document_id = d.id
-          ORDER BY pj.created_at DESC
-          LIMIT 1
-       ) j ON true
-      WHERE d.id = $1 AND ${clause.sql}`,
+    `${SELECT_WITH_JOB} WHERE d.id = $1 AND ${clause.sql}`,
     [documentId, ...clause.params],
   );
-
   const row = result.rows[0];
-  if (!row) return null;
-
-  return {
-    ...toDocument(row as unknown as DocumentRow),
-    latestJob: row.job_id ? toJob(rowsToJobShape(row)) : null,
-  };
-}
-
-/** Re-shapes the aliased lateral columns back into a `JobRowWithDocument`. */
-function rowsToJobShape(row: Record<string, unknown>): JobRowWithDocument {
-  return {
-    id: row.job_id as string,
-    document_id: row.job_document_id as string,
-    operation: row.job_operation as JobRowWithDocument['operation'],
-    status: row.job_status as JobRowWithDocument['status'],
-    progress: row.job_progress as number,
-    stage: row.job_stage as JobRowWithDocument['stage'],
-    input: (row.job_input ?? {}) as Record<string, unknown>,
-    error: (row.job_error ?? null) as JobRowWithDocument['error'],
-    metrics: (row.job_metrics ?? null) as JobRowWithDocument['metrics'],
-    engine: (row.job_engine ?? null) as string | null,
-    attempts: (row.job_attempts ?? 0) as number,
-    created_at: row.job_created_at as Date,
-    started_at: (row.job_started_at ?? null) as Date | null,
-    completed_at: (row.job_completed_at ?? null) as Date | null,
-  };
+  return row ? toDocumentWithJob(row) : null;
 }
 
 export async function listDocuments(input: {
@@ -207,68 +173,78 @@ export async function listDocuments(input: {
   const clause = ownerClause(input.owner, 1);
   const params: unknown[] = [...clause.params, input.limit];
   const conditions: string[] = [clause.sql];
-
   if (input.projectId) {
     params.push(input.projectId);
     conditions.push(`d.project_id = $${params.length}`);
   }
   if (input.cursor) {
     params.push(input.cursor.createdAt, input.cursor.id);
-    conditions.push(`(d.created_at, d.id) < ($${params.length - 1}::timestamptz, $${params.length})`);
+    conditions.push(`(date_trunc('milliseconds', d.created_at), d.id) < ($${params.length - 1}::timestamptz, $${params.length})`);
   }
-
   const result = await query<Record<string, unknown>>(
-    `SELECT d.*,
-            j.id AS job_id, j.operation AS job_operation, j.status AS job_status,
-            j.progress AS job_progress, j.stage AS job_stage, j.error AS job_error,
-            j.input AS job_input,
-            j.metrics AS job_metrics, j.engine AS job_engine, j.attempts AS job_attempts,
-            j.created_at AS job_created_at, j.started_at AS job_started_at,
-            j.completed_at AS job_completed_at, j.document_id AS job_document_id
-       FROM documents d
-       LEFT JOIN LATERAL (
-         SELECT * FROM processing_jobs pj
-          WHERE pj.document_id = d.id
-          ORDER BY pj.created_at DESC
-          LIMIT 1
-       ) j ON true
+    `${SELECT_WITH_JOB}
       WHERE ${conditions.join(' AND ')}
-      ORDER BY d.created_at DESC, d.id DESC
+      ORDER BY date_trunc('milliseconds', d.created_at) DESC, d.id DESC
       LIMIT $2`,
     params,
   );
-
-  return result.rows.map((row) => {
-    const document = toDocument(row as unknown as DocumentRow);
-    const latestJob: ProcessingJob | null = row.job_id ? toJob(rowsToJobShape(row)) : null;
-    return { ...document, latestJob };
-  });
+  return result.rows.map(toDocumentWithJob);
 }
 
-export async function updateDocumentStatus(
-  documentId: string,
-  status: DocumentStatus,
-  db: Queryable = { query },
-): Promise<void> {
-  await db.query('UPDATE documents SET status = $2 WHERE id = $1', [documentId, status]);
-}
-
-export async function updateDocumentAfterProcessing(
-  input: {
-    documentId: string;
-    status: DocumentStatus;
-    pageCount?: number | null;
-    summary?: string | null;
-  },
-  db: Queryable = { query },
+/** Records a finished parse: its job becomes the source of the document's artifacts. */
+export async function markDocumentParsed(
+  input: { documentId: string; jobId: string; pageCount: number; title: string | null; summary: string | null },
+  db: Queryable,
 ): Promise<void> {
   await db.query(
     `UPDATE documents
-        SET status = $2,
-            page_count = COALESCE($3, page_count),
-            summary = COALESCE($4, summary)
+        SET status = 'READY', parse_job_id = $2, page_count = $3, title = $4, summary = $5
       WHERE id = $1`,
-    [input.documentId, input.status, input.pageCount ?? null, input.summary ?? null],
+    [input.documentId, input.jobId, input.pageCount, input.title, input.summary],
+  );
+}
+
+/**
+ * Shows a job's state on its document. A parsed document stays READY whatever
+ * happens to later jobs: a failed extraction does not undo the parse.
+ */
+export async function reflectJobStatus(documentId: string, status: DocumentStatus, db: Queryable = { query }): Promise<void> {
+  await db.query(
+    `UPDATE documents SET status = CASE WHEN parse_job_id IS NULL THEN $2 ELSE 'READY' END WHERE id = $1`,
+    [documentId, status],
+  );
+}
+
+export async function scheduleSourceDeletion(documentId: string, minutes: number, db: Queryable = { query }): Promise<void> {
+  await db.query(
+    `UPDATE documents SET source_expires_at = now() + make_interval(mins => $2)
+      WHERE id = $1 AND source_deleted_at IS NULL`,
+    [documentId, minutes],
+  );
+}
+
+/** Marks due sources deleted and returns them. Documents with unfinished jobs keep theirs. */
+export async function takeExpiredSources(input: { documentId?: string; limit: number }): Promise<Array<{ id: string; storage_key: string }>> {
+  const result = await query<{ id: string; storage_key: string }>(
+    `UPDATE documents SET source_deleted_at = now()
+      WHERE id IN (
+        SELECT d.id FROM documents d
+         WHERE d.source_deleted_at IS NULL AND d.source_expires_at <= now()
+           AND ($1::text IS NULL OR d.id = $1)
+           AND NOT EXISTS (
+             SELECT 1 FROM processing_jobs j WHERE j.document_id = d.id AND j.status IN ('QUEUED', 'PROCESSING'))
+         LIMIT $2 FOR UPDATE SKIP LOCKED)
+      RETURNING id, storage_key`,
+    [input.documentId ?? null, input.limit],
+  );
+  return result.rows;
+}
+
+/** Puts a source back in line after its deletion failed. */
+export async function restoreSource(documentId: string): Promise<void> {
+  await query(
+    `UPDATE documents SET source_deleted_at = NULL, source_expires_at = now() + interval '5 minutes' WHERE id = $1`,
+    [documentId],
   );
 }
 
@@ -285,7 +261,7 @@ export async function assignDocumentToProject(
   return result.rowCount === 1;
 }
 
-export async function deleteDocument(documentId: string, owner: DocumentOwner): Promise<boolean> {
+export async function deleteDocumentRow(documentId: string, owner: DocumentOwner): Promise<boolean> {
   const clause = ownerClause(owner, 2);
   const result = await query(`DELETE FROM documents d WHERE d.id = $1 AND ${clause.sql}`, [
     documentId,
@@ -294,12 +270,21 @@ export async function deleteDocument(documentId: string, owner: DocumentOwner): 
   return result.rowCount === 1;
 }
 
-/** Distinct operations that have completed for a document, for the UI tabs. */
-export async function completedOperations(documentId: string): Promise<string[]> {
-  const result = await query<{ operation: string }>(
-    `SELECT DISTINCT operation FROM processing_jobs
-      WHERE document_id = $1 AND status = 'COMPLETED'`,
-    [documentId],
+/** Locks an owned document, so its state cannot change while a job is created on it. */
+export async function lockDocument(documentId: string, owner: DocumentOwner, db: Queryable): Promise<DocumentRow | null> {
+  const clause = ownerClause(owner, 2);
+  const result = await db.query<DocumentRow>(
+    `SELECT d.* FROM documents d WHERE d.id = $1 AND ${clause.sql} FOR UPDATE`,
+    [documentId, ...clause.params],
   );
-  return result.rows.map((row) => row.operation);
+  return result.rows[0] ?? null;
+}
+
+export async function findDocumentsOfExpiredSessions(limit: number): Promise<Array<{ id: string; sessionId: string }>> {
+  const result = await query<{ id: string; sessionId: string }>(
+    `SELECT d.id, s.id AS "sessionId" FROM documents d JOIN sessions s ON s.id = d.owner_session_id
+      WHERE s.expires_at < now() LIMIT $1`,
+    [limit],
+  );
+  return result.rows;
 }

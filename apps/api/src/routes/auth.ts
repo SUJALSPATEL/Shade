@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { signInRequestSchema, signUpRequestSchema } from '@shade/shared/contracts';
 import type { SessionResponse } from '@shade/shared';
 import { config } from '../config/env.js';
@@ -28,6 +28,15 @@ import { parseBody } from '../http/validate.js';
  * shared by every implementation.
  */
 
+/** Tighter than the general limit, and by address: a password guesser has no session. */
+const limited = {
+  config: {
+    rateLimit: config.api.authRateLimitPerMinute
+      ? { max: config.api.authRateLimitPerMinute, timeWindow: '1 minute', keyGenerator: (request: FastifyRequest) => request.ip }
+      : false as const,
+  },
+};
+
 export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
   /** Current principal — a user, or the anonymous session the browser holds. */
   app.get('/api/auth/session', async (request) => {
@@ -50,7 +59,7 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
     return response;
   });
 
-  app.post('/api/auth/register', async (request, reply) => {
+  app.post('/api/auth/register', limited, async (request, reply) => {
     const input = parseBody(signUpRequestSchema, request.body);
     const anonymousSessionId = request.principal.sessionId;
 
@@ -67,7 +76,9 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
     // Everything the visitor did before signing up follows them into the
     // account: documents are re-parented, activity is attributed, and their
     // first parse is already waiting in the workspace.
-    const claimedDocumentCount = await claimAnonymousWork(anonymousSessionId, user.id);
+    const claimedDocumentCount = anonymousSessionId
+      ? await claimAnonymousWork(anonymousSessionId, user.id)
+      : 0;
 
     const session = await createSession({ kind: 'USER', userId: user.id }, request.headers['user-agent'] ?? null);
     setSessionCookie(reply, session.token, session.expiresAt);
@@ -88,7 +99,7 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(201).send(response);
   });
 
-  app.post('/api/auth/login', async (request, reply) => {
+  app.post('/api/auth/login', limited, async (request, reply) => {
     const input = parseBody(signInRequestSchema, request.body);
     const anonymousSessionId = request.principal.sessionId;
 
@@ -99,7 +110,9 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
       throw errors.validation({ password: 'That email and password combination is not recognised.' });
     }
 
-    const claimedDocumentCount = await claimAnonymousWork(anonymousSessionId, user.id);
+    const claimedDocumentCount = anonymousSessionId
+      ? await claimAnonymousWork(anonymousSessionId, user.id)
+      : 0;
 
     const session = await createSession({ kind: 'USER', userId: user.id }, request.headers['user-agent'] ?? null);
     setSessionCookie(reply, session.token, session.expiresAt);
@@ -122,7 +135,7 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
 
   app.post('/api/auth/logout', async (request, reply) => {
     const principal = request.principal;
-    if (principal.kind === 'USER') {
+    if (principal.kind === 'USER' && principal.sessionId) {
       await deleteSession(principal.sessionId);
     }
     clearSessionCookie(reply);

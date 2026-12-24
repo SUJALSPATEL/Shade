@@ -76,7 +76,7 @@ export async function listProjects(
 
   if (input.cursor) {
     params.push(input.cursor.createdAt, input.cursor.id);
-    cursorClause = `AND (p.updated_at, p.id) < ($3::timestamptz, $4)`;
+    cursorClause = `AND (date_trunc('milliseconds', p.updated_at), p.id) < ($3::timestamptz, $4)`;
   }
 
   const result = await query<ProjectRow>(
@@ -86,7 +86,7 @@ export async function listProjects(
        FROM projects p
       WHERE p.user_id = $1
         ${cursorClause}
-      ORDER BY p.updated_at DESC, p.id DESC
+      ORDER BY date_trunc('milliseconds', p.updated_at) DESC, p.id DESC
       LIMIT $2`,
     params,
   );
@@ -136,7 +136,7 @@ export async function projectStats(
   }>(
     `SELECT
        (SELECT count(*) FROM documents d WHERE d.project_id = $1) AS document_count,
-       (SELECT count(*) FROM documents d WHERE d.project_id = $1 AND d.status = 'READY') AS parsed_count,
+       (SELECT count(*) FROM documents d WHERE d.project_id = $1 AND d.parse_job_id IS NOT NULL) AS parsed_count,
        (SELECT COALESCE(sum(a.size_bytes), 0)
           FROM artifacts a
           JOIN documents d ON d.id = a.document_id

@@ -1,6 +1,5 @@
 import type { FastifyInstance } from 'fastify';
 import type { HealthCheckStatus, HealthResponse } from '@shade/shared';
-import { config } from '../config/env.js';
 import { checkDatabase } from '../db/client.js';
 import { getStorage } from '../storage/index.js';
 import type { AppDeps } from './deps.js';
@@ -39,7 +38,7 @@ export async function registerHealthRoutes(app: FastifyInstance, deps: AppDeps):
 
     const response: HealthResponse = {
       status: healthy ? 'ok' : 'degraded',
-      version: `${config.worker.engine}@${config.worker.version}`,
+      version: process.env.SHADE_VERSION ?? 'dev',
       uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
       checks,
     };

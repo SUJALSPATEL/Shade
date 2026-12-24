@@ -48,36 +48,26 @@ export interface RecordActivityInput {
 }
 
 /**
- * Records an activity. Never throws.
- *
- * Anonymous work is recorded with a null `user_id` and claimed later on
- * sign-up (see `claimAnonymousWork`), which is what makes the history feed
- * continuous across the anonymous → authenticated boundary.
+ * Adds an entry to the history. Pass the transaction of the change it describes:
+ * either both are recorded or neither is.
  */
 export async function recordActivity(
   input: RecordActivityInput,
   db: Queryable = { query },
 ): Promise<void> {
-  try {
-    await db.query(
-      `INSERT INTO activities (id, user_id, project_id, document_id, job_id, type, message)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-      [
-        newId('activity'),
-        input.userId,
-        input.projectId ?? null,
-        input.documentId ?? null,
-        input.jobId ?? null,
-        input.type,
-        input.message,
-      ],
-    );
-  } catch (error) {
-    console.error('[activity] failed to record', {
-      type: input.type,
-      message: (error as Error).message,
-    });
-  }
+  await db.query(
+    `INSERT INTO activities (id, user_id, project_id, document_id, job_id, type, message)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [
+      newId('activity'),
+      input.userId,
+      input.projectId ?? null,
+      input.documentId ?? null,
+      input.jobId ?? null,
+      input.type,
+      input.message,
+    ],
+  );
 }
 
 /**
@@ -108,14 +98,14 @@ export async function listActivity(input: {
   if (input.cursor) {
     params.push(input.cursor.createdAt, input.cursor.id);
     conditions.push(
-      `(created_at, id) < ($${params.length - 1}::timestamptz, $${params.length})`,
+      `(date_trunc('milliseconds', created_at), id) < ($${params.length - 1}::timestamptz, $${params.length})`,
     );
   }
 
   const result = await query<ActivityRow>(
     `SELECT * FROM activities
       WHERE ${conditions.join(' AND ')}
-      ORDER BY created_at DESC, id DESC
+      ORDER BY date_trunc('milliseconds', created_at) DESC, id DESC
       LIMIT $2`,
     params,
   );

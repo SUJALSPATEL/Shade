@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { registerAccountRoutes } from './account.js';
 import { registerAuthRoutes } from './auth.js';
 import { registerDocumentRoutes } from './documents.js';
 import { registerHealthRoutes } from './health.js';
@@ -33,5 +34,6 @@ export async function registerRoutes(app: FastifyInstance, deps: AppDeps): Promi
   await registerProjectRoutes(app);
   await registerHistoryRoutes(app);
   await registerSplitRoutes(app);
-  await registerInternalRoutes(app);
+  await registerAccountRoutes(app);
+  await registerInternalRoutes(app, deps);
 }

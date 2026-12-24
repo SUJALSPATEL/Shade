@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, isAbsolute, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 
 /**
@@ -26,10 +27,12 @@ function loadEnvFileIfPresent(path: string): void {
   }
 }
 
+/** The repository root: relative paths mean the same thing in the API and the worker. */
+export const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
+
 function loadEnvironment(): void {
-  const cwd = process.cwd();
-  loadEnvFileIfPresent(resolve(cwd, '../../.env'));
-  loadEnvFileIfPresent(resolve(cwd, '.env'));
+  loadEnvFileIfPresent(resolve(repoRoot, '.env'));
+  loadEnvFileIfPresent(resolve(repoRoot, 'apps/api/.env'));
 }
 
 loadEnvironment();
@@ -69,11 +72,22 @@ const schema = z.object({
   S3_ENDPOINT: z.string().default(''),
   S3_ACCESS_KEY_ID: z.string().default(''),
   S3_SECRET_ACCESS_KEY: z.string().default(''),
-  S3_FORCE_PATH_STYLE: booleanish.default('true'),
+  S3_FORCE_PATH_STYLE: booleanish.default(true),
 
   WORKER_SHARED_TOKEN: z.string().min(8, 'WORKER_SHARED_TOKEN must be set').default('dev-worker-token'),
-  PROCESSOR_ENGINE: z.string().default('mock'),
-  PROCESSOR_VERSION: z.string().default('0.1.0'),
+  WORKER_LEASE_SECONDS: z.coerce.number().int().min(15).max(3600).default(60),
+  JOB_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(3),
+  MAX_ACTIVE_JOBS: z.coerce.number().int().min(1).default(50),
+  SCHEDULER_INTERVAL_SECONDS: z.coerce.number().min(0).max(300).default(5),
+  SOURCE_RETENTION_MINUTES: z.coerce.number().int().min(0).default(0),
+  FAILED_SOURCE_RETENTION_MINUTES: z.coerce.number().int().min(0).default(60),
+  UNUSED_SOURCE_RETENTION_MINUTES: z.coerce.number().int().min(1).default(1440),
+  RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(0).default(600),
+  AUTH_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(0).default(10),
+  /** Reverse proxies in front of the API. 0 ignores X-Forwarded-For entirely. */
+  TRUSTED_PROXY_HOPS: z.coerce.number().int().min(0).max(10).default(0),
+  COOKIE_SAMESITE: z.enum(['lax', 'strict', 'none']).default('lax'),
+  WORKER_PYTHON: z.string().default(''),
 });
 
 function parseConfig() {
@@ -97,8 +111,14 @@ const isProduction = raw.NODE_ENV === 'production';
  * Refuse to boot in production with the development secret. This is the one
  * configuration mistake that is both easy to make and silently catastrophic.
  */
-if (isProduction && raw.SHADE_SECRET.includes('dev-only')) {
-  throw new Error('SHADE_SECRET still holds the development placeholder. Set a real secret before deploying.');
+if (isProduction) {
+  const placeholders = [
+    raw.SHADE_SECRET.includes('dev-only') && 'SHADE_SECRET',
+    /^dev-|replace-me/.test(raw.WORKER_SHARED_TOKEN) && 'WORKER_SHARED_TOKEN',
+  ].filter(Boolean);
+  if (placeholders.length > 0) {
+    throw new Error(`${placeholders.join(' and ')} still hold development placeholders. Set real secrets before deploying.`);
+  }
 }
 
 export const config = {
@@ -113,6 +133,9 @@ export const config = {
     corsOrigins: raw.API_CORS_ORIGINS.split(',')
       .map((origin) => origin.trim())
       .filter(Boolean),
+    trustedProxyHops: raw.TRUSTED_PROXY_HOPS,
+    rateLimitPerMinute: raw.RATE_LIMIT_PER_MINUTE,
+    authRateLimitPerMinute: raw.AUTH_RATE_LIMIT_PER_MINUTE,
   },
 
   auth: {
@@ -121,6 +144,7 @@ export const config = {
     anonymousJobQuota: raw.ANONYMOUS_JOB_QUOTA,
     /** Cookie name for the session token. */
     cookieName: 'shade_session',
+    cookieSameSite: raw.COOKIE_SAMESITE,
   },
 
   database: {
@@ -136,7 +160,9 @@ export const config = {
 
   storage: {
     driver: raw.STORAGE_DRIVER,
-    localRoot: resolve(process.cwd(), raw.STORAGE_LOCAL_ROOT),
+    localRoot: isAbsolute(raw.STORAGE_LOCAL_ROOT)
+      ? raw.STORAGE_LOCAL_ROOT
+      : resolve(repoRoot, raw.STORAGE_LOCAL_ROOT),
     uploadTicketTtlSeconds: raw.UPLOAD_TICKET_TTL_SECONDS,
     maxUploadBytes: raw.MAX_UPLOAD_BYTES,
     s3: {
@@ -151,8 +177,19 @@ export const config = {
 
   worker: {
     sharedToken: raw.WORKER_SHARED_TOKEN,
-    engine: raw.PROCESSOR_ENGINE,
-    version: raw.PROCESSOR_VERSION,
+    leaseSeconds: raw.WORKER_LEASE_SECONDS,
+    python: raw.WORKER_PYTHON,
+  },
+  jobs: {
+    maxAttempts: raw.JOB_MAX_ATTEMPTS,
+    maxActivePerOwner: raw.MAX_ACTIVE_JOBS,
+    schedulerIntervalMs: raw.SCHEDULER_INTERVAL_SECONDS * 1000,
+  },
+  /** How long an uploaded file is kept, in minutes. */
+  sourceRetention: {
+    afterSuccess: raw.SOURCE_RETENTION_MINUTES,
+    afterFailure: raw.FAILED_SOURCE_RETENTION_MINUTES,
+    unused: raw.UNUSED_SOURCE_RETENTION_MINUTES,
   },
 } as const;
 
@@ -170,6 +207,6 @@ export function describeConfig(): Record<string, string | number | boolean> {
     storageRoot: config.storage.localRoot,
     maxUploadBytes: config.storage.maxUploadBytes,
     anonymousJobQuota: config.auth.anonymousJobQuota,
-    processorEngine: config.worker.engine,
+    sourceRetentionMinutes: config.sourceRetention.afterSuccess,
   };
 }

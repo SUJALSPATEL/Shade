@@ -7,33 +7,24 @@ import type { Readable } from 'node:stream';
  * JSON, extracted figures — goes through this interface. PostgreSQL stores the
  * keys; this stores the payloads.
  *
- * The interface is intentionally the small set of operations the product
- * actually performs today. Note what is *absent*: there is no `list()`, no
- * `copy()`, and no public-URL concept. Adding them before a caller needs them
- * would just be more surface for the S3 adapter to get subtly wrong.
+ * The interface holds only the operations the product performs.
  */
 
 export interface PutObjectInput {
   key: string;
   body: Buffer | string;
   contentType: string;
-  /** Arbitrary metadata, stored alongside the object where the backend allows. */
-  metadata?: Record<string, string>;
 }
 
 export interface StoredObject {
   key: string;
   sizeBytes: number;
-  contentType: string;
-  /** Present for local storage; S3 would expose an ETag here. */
-  etag: string | null;
   lastModified: Date | null;
 }
 
 export interface ObjectStream {
   stream: Readable;
   sizeBytes: number;
-  contentType: string;
 }
 
 export class StorageError extends Error {
@@ -53,6 +44,13 @@ export class ObjectNotFoundError extends StorageError {
   }
 }
 
+export class ObjectTooLargeError extends StorageError {
+  constructor(key: string, readonly maxBytes: number) {
+    super(`Object exceeds ${maxBytes} bytes`, key);
+    this.name = 'ObjectTooLargeError';
+  }
+}
+
 export interface UploadTarget {
   url: string;
   method: 'PUT' | 'POST';
@@ -66,8 +64,14 @@ export interface StorageService {
   /** Writes an object, overwriting any existing value at `key`. */
   put(input: PutObjectInput): Promise<StoredObject>;
 
+  /** Writes a stream, failing with ObjectTooLargeError past `maxBytes`. Leaves nothing behind on failure. */
+  putStream(input: { key: string; stream: Readable; contentType: string; maxBytes: number }): Promise<StoredObject>;
+
   /** Reads the whole object into memory. For artifacts, which are bounded. */
   get(key: string): Promise<Buffer>;
+
+  /** The first `length` bytes, for checking what a file really is. */
+  getStart(key: string, length: number): Promise<Buffer>;
 
   /** Reads an object as a stream. Used for raw uploads and downloads. */
   getStream(key: string): Promise<ObjectStream>;
@@ -75,9 +79,9 @@ export interface StorageService {
   /** Metadata only — no payload read. Returns `null` when absent. */
   head(key: string): Promise<StoredObject | null>;
 
-  exists(key: string): Promise<boolean>;
-
   delete(key: string): Promise<void>;
+  /** Deletes every object under a prefix, which must end in "/". */
+  deletePrefix(prefix: string): Promise<void>;
 
   /**
    * A URL the *client* can upload to directly, bypassing the API process.
@@ -91,8 +95,8 @@ export interface StorageService {
     key: string;
     contentType: string;
     expiresInSeconds: number;
-    /** Backend-specific hint; the local adapter ignores it. */
-    maxBytes: number;
+    /** The declared size. The upload must match it exactly. */
+    sizeBytes: number;
   }): Promise<UploadTarget | null>;
 }
 

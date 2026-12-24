@@ -21,7 +21,10 @@ export interface UploadTicketRow {
   filename: string;
   mime_type: string;
   declared_bytes: string | number;
+  /** When the bytes arrived through the API. Bucket uploads leave it null. */
   consumed_at: Date | null;
+  /** The document made from this upload. A ticket makes one document, ever. */
+  document_id: string | null;
   expires_at: Date;
   created_at: Date;
 }
@@ -65,60 +68,52 @@ export async function findUploadTicket(ticketId: string): Promise<UploadTicketRo
   return result.rows[0] ?? null;
 }
 
-/**
- * Marks a ticket used, atomically.
- *
- * Returns `false` when the ticket was already consumed, expired or owned by
- * someone else. Doing the check and the write in one statement is what makes
- * two concurrent uploads with the same ticket resolve to exactly one winner
- * instead of both passing a read-then-write check.
- */
-export async function consumeUploadTicket(
-  ticketId: string,
-  owner: { userId: string | null; sessionId: string | null },
-): Promise<boolean> {
-  const ownerId = owner.userId ?? owner.sessionId;
-  const ownerClause = owner.userId ? 'owner_user_id = $2' : 'owner_session_id = $2';
-
+/** Reserves the ticket for one upload. A second attempt while it is taken is refused. */
+export async function reserveUpload(ticketId: string): Promise<boolean> {
   const result = await query(
-    `UPDATE upload_tickets
-        SET consumed_at = now()
-      WHERE id = $1
-        AND ${ownerClause}
-        AND consumed_at IS NULL
-        AND expires_at > now()
-      RETURNING id`,
-    [ticketId, ownerId],
+    'UPDATE upload_tickets SET consumed_at = now() WHERE id = $1 AND consumed_at IS NULL AND expires_at > now()',
+    [ticketId],
   );
   return result.rowCount === 1;
 }
 
-/**
- * Re-validates a consumed ticket when a document is created from it.
- *
- * Document creation and ticket consumption are separate requests, so this is
- * the point where "you uploaded this, and it was yours" is confirmed before a
- * document row is written.
- */
-export async function findConsumedTicketForOwner(
+/** Lets the client try again after an upload broke off. */
+export async function releaseUpload(ticketId: string): Promise<void> {
+  await query('UPDATE upload_tickets SET consumed_at = NULL WHERE id = $1 AND document_id IS NULL', [ticketId]);
+}
+
+/** Locks the ticket, so two requests cannot turn one upload into two documents. */
+export async function lockTicketForOwner(
   ticketId: string,
   owner: { userId: string | null; sessionId: string | null },
+  db: Queryable,
 ): Promise<UploadTicketRow | null> {
-  const ownerId = owner.userId ?? owner.sessionId;
-  const ownerClause = owner.userId ? 'owner_user_id = $2' : 'owner_session_id = $2';
-
-  const result = await query<UploadTicketRow>(
+  const result = await db.query<UploadTicketRow>(
     `SELECT * FROM upload_tickets
-      WHERE id = $1 AND ${ownerClause} AND consumed_at IS NOT NULL`,
-    [ticketId, ownerId],
+      WHERE id = $1 AND ${owner.userId ? 'owner_user_id' : 'owner_session_id'} = $2
+      FOR UPDATE`,
+    [ticketId, owner.userId ?? owner.sessionId],
   );
   return result.rows[0] ?? null;
 }
 
-/** Housekeeping: drop tickets that expired without being used. */
-export async function purgeExpiredTickets(): Promise<number> {
-  const result = await query(
-    `DELETE FROM upload_tickets WHERE expires_at < now() - interval '1 day'`,
+export async function spendTicket(ticketId: string, documentId: string, db: Queryable): Promise<void> {
+  await db.query(
+    'UPDATE upload_tickets SET document_id = $2, consumed_at = COALESCE(consumed_at, now()) WHERE id = $1',
+    [ticketId, documentId],
   );
-  return result.rowCount ?? 0;
+}
+
+/**
+ * Removes tickets well past expiry. The hour of grace covers an upload that was
+ * accepted at the last moment. Returns the keys of uploads nobody used.
+ */
+export async function takeExpiredTickets(limit: number): Promise<string[]> {
+  const result = await query<{ storage_key: string; document_id: string | null }>(
+    `DELETE FROM upload_tickets WHERE id IN (
+       SELECT id FROM upload_tickets WHERE expires_at < now() - interval '1 hour' LIMIT $1 FOR UPDATE SKIP LOCKED)
+     RETURNING storage_key, document_id`,
+    [limit],
+  );
+  return result.rows.filter((row) => !row.document_id).map((row) => row.storage_key);
 }

@@ -1,12 +1,9 @@
+import type { Redis } from 'ioredis';
 import type { JobDispatcher } from '../queue/dispatcher.js';
 
-/**
- * What the route layer is given by the server.
- *
- * Passed explicitly rather than reached for through a module-level singleton:
- * a route that needs a dispatcher should say so in its signature, and a test
- * should be able to register the same routes against a fake.
- */
+/** What routes need from outside. Passed in, so tests can supply their own. */
 export interface AppDeps {
   dispatcher: JobDispatcher;
+  /** Shares rate limits between API instances. */
+  redis?: Redis;
 }

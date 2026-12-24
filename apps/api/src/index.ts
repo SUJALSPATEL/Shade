@@ -1,83 +1,45 @@
 import { config } from './config/env.js';
 import { closePool } from './db/client.js';
 import { createDispatcher } from './queue/index.js';
-import { getRedis, type JobDispatcher } from './queue/dispatcher.js';
+import { RedisJobDispatcher } from './queue/redis.js';
 import { buildServer } from './server.js';
-
-/**
- * Process entrypoint.
- *
- * Owns exactly three things the request path does not: building the dispatcher,
- * binding the port, and shutting down cleanly when the platform asks it to.
- */
+import { startScheduler } from './services/scheduler.js';
 
 async function main(): Promise<void> {
   const dispatcher = createDispatcher();
-  const app = await buildServer({ dispatcher });
+  const app = await buildServer({
+    dispatcher,
+    ...(dispatcher instanceof RedisJobDispatcher ? { redis: dispatcher.redis } : {}),
+  });
+  const scheduler = startScheduler(dispatcher, app.log);
 
-  let shuttingDown = false;
-
-  /**
-   * Stops accepting connections, then releases the pool.
-   *
-   * `app.close()` waits for in-flight requests, so a deploy does not cut a
-   * response in half. The failure paths here log rather than throw: a shutdown
-   * that cannot complete cleanly should still exit, and the process supervisor
-   * escalates if it does not.
-   */
-  async function shutdown(signal: string): Promise<void> {
-    if (shuttingDown) return;
-    shuttingDown = true;
+  let stopping = false;
+  /** Stops taking work, lets requests and the current tick finish, then closes connections. */
+  const shutdown = async (signal: string): Promise<void> => {
+    if (stopping) return;
+    stopping = true;
     app.log.info({ signal }, 'Shutting down');
-
-    try {
-      await app.close();
-    } catch (error) {
-      app.log.error({ err: error }, 'Error while closing the HTTP server');
+    for (const close of [() => app.close(), () => scheduler.stop(), () => dispatcher.close(), closePool]) {
+      await close().catch((error: unknown) => app.log.error({ err: error }, 'Error while shutting down'));
     }
-
-    try {
-      await dispatcher.close();
-      if (dispatcher.kind === 'redis') await getRedis().quit();
-    } catch (error) {
-      app.log.error({ err: error }, 'Error while closing the job dispatcher');
-    }
-
-    try {
-      await closePool();
-    } catch (error) {
-      app.log.error({ err: error }, 'Error while closing the database pool');
-    }
-
     process.exit(0);
-  }
-
+  };
   process.on('SIGINT', () => void shutdown('SIGINT'));
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('unhandledRejection', (reason) => app.log.error({ err: reason }, 'Unhandled promise rejection'));
 
-  // An unhandled rejection leaves the process in an unknown state; log it and
-  // let the supervisor replace this instance rather than limping on.
-  process.on('unhandledRejection', (reason) => {
-    app.log.error({ err: reason }, 'Unhandled promise rejection');
+  // Both address families. Listening on IPv4 alone makes every "localhost" call
+  // wait two seconds on Windows, where the name resolves to ::1 first.
+  await app.listen({ port: config.api.port, host: '::' }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'EAFNOSUPPORT' && error.code !== 'EADDRNOTAVAIL') throw error;
+    return app.listen({ port: config.api.port, host: '0.0.0.0' });
   });
-
-  try {
-    await app.listen({ port: config.api.port, host: '0.0.0.0' });
-  } catch (error) {
-    app.log.error({ err: error }, 'Failed to start the server');
-    process.exit(1);
-  }
-
   if (dispatcher.kind === 'inline') {
-    app.log.warn(
-      'QUEUE_DRIVER=inline — jobs are processed inside this process by the mock engine. ' +
-        'Set QUEUE_DRIVER=redis and run the worker for the real path.',
-    );
+    app.log.warn('QUEUE_DRIVER=inline: this process starts the Python worker once per job. For development only.');
   }
 }
 
-/** Re-exported so tests can build a dispatcher without starting a listener. */
-export { createDispatcher };
-export type { JobDispatcher };
-
-void main();
+main().catch((error: unknown) => {
+  console.error('Failed to start:', error instanceof Error ? error.message : error);
+  process.exit(1);
+});

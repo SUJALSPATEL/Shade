@@ -2,7 +2,7 @@ import { realpathSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { closePool, query } from './client.js';
+import { closePool, query, withTransaction } from './client.js';
 
 /**
  * Migration runner.
@@ -60,13 +60,18 @@ export async function migrate({ listOnly = false } = {}): Promise<void> {
     const sql = await readFile(join(migrationsDir, file), 'utf8');
     process.stdout.write(`[migrate] applying ${file} ... `);
     try {
-      await query('BEGIN');
-      await query(sql);
-      await query('COMMIT');
+      // One transaction on one connection. The lock makes concurrent deploys
+      // apply each migration once; the loser finds the version recorded.
+      await withTransaction(async (tx) => {
+        await tx.query("SELECT pg_advisory_xact_lock(hashtext('shade:migrate'))");
+        const done = await tx.query('SELECT 1 FROM schema_migrations WHERE version = $1', [version]);
+        if (done.rowCount) return;
+        await tx.query(sql);
+        await tx.query('INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT DO NOTHING', [version]);
+      });
       ran += 1;
       console.log('ok');
     } catch (error) {
-      await query('ROLLBACK').catch(() => undefined);
       console.log('failed');
       throw error;
     }

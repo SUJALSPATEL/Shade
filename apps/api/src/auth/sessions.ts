@@ -99,7 +99,11 @@ export async function resolvePrincipal(token: string): Promise<Principal | null>
 
   // Sliding expiry: an active session should not expire mid-use, but we only
   // touch the row on read rather than on every request path.
-  void query('UPDATE sessions SET last_seen_at = now() WHERE id = $1', [row.id]).catch(() => undefined);
+  // At most one write a minute per session, however often the client polls.
+  void query(
+    `UPDATE sessions SET last_seen_at = now() WHERE id = $1 AND last_seen_at < now() - interval '1 minute'`,
+    [row.id],
+  ).catch(() => undefined);
 
   const jobsRemaining =
     row.kind === 'ANONYMOUS'
@@ -138,13 +142,19 @@ export async function consumeAnonymousQuota(
   return result.rowCount === 1;
 }
 
+/** Gives a run back when it produced nothing. */
+export async function refundAnonymousQuota(sessionId: string, db: Queryable): Promise<void> {
+  await db.query('UPDATE sessions SET jobs_used = GREATEST(jobs_used - 1, 0) WHERE id = $1', [sessionId]);
+}
+
 export async function deleteSession(sessionId: string): Promise<void> {
   await query('DELETE FROM sessions WHERE id = $1', [sessionId]);
 }
 
 /** Housekeeping for `/api/health` operators and a future cron. */
 export async function purgeExpiredSessions(): Promise<number> {
-  const result = await query('DELETE FROM sessions WHERE expires_at < now()');
+  const result = await query(`DELETE FROM sessions s WHERE s.expires_at < now()
+        AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.owner_session_id = s.id)`);
   return result.rowCount ?? 0;
 }
 

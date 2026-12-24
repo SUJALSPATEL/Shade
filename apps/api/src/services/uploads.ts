@@ -1,91 +1,102 @@
 import { sanitizeFilename, storageKeys, type PresignUploadResponse } from '@shade/shared';
+import type { Readable } from 'node:stream';
+import { buildLocalUploadUrl, verifyUploadTicketSignature } from '../auth/tokens.js';
 import { config } from '../config/env.js';
-import { createUploadTicket } from '../db/repositories/tickets.js';
+import type { DocumentOwner } from '../db/repositories/documents.js';
+import { createUploadTicket, findUploadTicket, releaseUpload, reserveUpload, type UploadTicketRow } from '../db/repositories/tickets.js';
 import { errors } from '../http/errors.js';
-import { getStorage } from '../storage/index.js';
-import { buildLocalUploadUrl, signUploadTicket } from '../auth/tokens.js';
+import { ObjectTooLargeError, getStorage } from '../storage/index.js';
 
-/**
- * Upload negotiation.
- *
- * The client describes what it is about to send; the server decides where it
- * will live and records what it expects. Nothing about the destination is
- * client-controlled — the storage key is built from the session id and a
- * server-generated document id, and the original filename is kept only as
- * display metadata.
- */
-
-/**
- * Formats the product accepts today.
- *
- * PDF only, deliberately. The processing interface is format-agnostic and the
- * roadmap covers DOCX and images, but validating a narrower set than the
- * processor can handle is strictly safer than the reverse.
- */
-export const ALLOWED_UPLOAD_MIME_TYPES = ['application/pdf'] as const;
-
-/** A PDF must start with this; checked against real bytes at upload time. */
-export const PDF_MAGIC = Buffer.from('%PDF-', 'utf8');
-
-export function assertAllowedUpload(input: { mimeType: string; sizeBytes: number }): void {
-  if (!ALLOWED_UPLOAD_MIME_TYPES.includes(input.mimeType as (typeof ALLOWED_UPLOAD_MIME_TYPES)[number])) {
-    throw errors.invalidFileType(input.mimeType, ALLOWED_UPLOAD_MIME_TYPES.join(', '));
-  }
-  if (input.sizeBytes <= 0) {
-    throw errors.emptyFile();
-  }
-  if (input.sizeBytes > config.storage.maxUploadBytes) {
-    throw errors.fileTooLarge(input.sizeBytes, config.storage.maxUploadBytes);
-  }
-}
+/** PDF is the one input format the engine parses today. */
+const ALLOWED_MIME_TYPE = 'application/pdf';
 
 export async function presignUpload(input: {
-  owner: { userId: string | null; sessionId: string | null };
+  owner: DocumentOwner;
   filename: string;
   mimeType: string;
   sizeBytes: number;
 }): Promise<PresignUploadResponse> {
-  assertAllowedUpload({ mimeType: input.mimeType, sizeBytes: input.sizeBytes });
+  const { maxUploadBytes, uploadTicketTtlSeconds } = config.storage;
+  if (input.mimeType !== ALLOWED_MIME_TYPE) throw errors.invalidFileType(input.mimeType);
+  if (input.sizeBytes > maxUploadBytes) throw errors.fileTooLarge(input.sizeBytes, maxUploadBytes);
 
-  // An upload id, not a document id: the bytes have to have a destination
-  // before the document row exists. See `storageKeys.raw`.
   const uploadId = globalThis.crypto.randomUUID().replace(/-/g, '');
-  const ownerId = input.owner.userId ?? input.owner.sessionId ?? 'anonymous';
-  const safeFilename = sanitizeFilename(input.filename);
-  const storageKey = storageKeys.raw(ownerId, uploadId, safeFilename);
-
+  const storageKey = storageKeys.raw(
+    input.owner.userId ?? input.owner.sessionId ?? 'anonymous', uploadId, sanitizeFilename(input.filename),
+  );
   const ticket = await createUploadTicket({
     owner: input.owner,
     storageKey,
     filename: input.filename,
     mimeType: input.mimeType,
     declaredBytes: input.sizeBytes,
-    ttlSeconds: config.storage.uploadTicketTtlSeconds,
+    ttlSeconds: uploadTicketTtlSeconds,
   });
-
-  const expiresAtMs = ticket.expires_at.getTime();
-  const storage = getStorage();
-
-  // S3 (and any future backend that can sign) hands back a real presigned URL.
-  // The local adapter returns null, so we issue an API-mediated endpoint that
-  // validates the bytes against this same ticket before writing them.
-  const target = await storage.createUploadTarget({
+  const target = await getStorage().createUploadTarget({
     key: storageKey,
     contentType: input.mimeType,
-    expiresInSeconds: config.storage.uploadTicketTtlSeconds,
-    maxBytes: config.storage.maxUploadBytes,
+    expiresInSeconds: uploadTicketTtlSeconds,
+    sizeBytes: input.sizeBytes,
   });
-
   return {
     ticketId: ticket.id,
-    uploadUrl: target?.url ?? buildLocalUploadUrl(ticket.id, expiresAtMs),
+    uploadUrl: target?.url ?? buildLocalUploadUrl(ticket.id, ticket.expires_at.getTime()),
     method: target?.method ?? 'PUT',
     headers: target?.headers ?? { 'content-type': input.mimeType },
-    storageKey,
     expiresAt: (target?.expiresAt ?? ticket.expires_at).toISOString(),
-    maxBytes: config.storage.maxUploadBytes,
+    maxBytes: maxUploadBytes,
   };
 }
 
-/** Re-exported so the direct-upload route can verify the signature it was given. */
-export { signUploadTicket };
+/** Streams an upload to storage. The signed URL is the permission, as with a bucket URL. */
+export async function receiveUpload(input: {
+  ticketId: string;
+  expires: string | undefined;
+  signature: string | undefined;
+  contentLength: number | null;
+  stream: Readable;
+}): Promise<{ sizeBytes: number }> {
+  const expiresAt = Number(input.expires);
+  if (!Number.isFinite(expiresAt) || !verifyUploadTicketSignature(input.ticketId, expiresAt, input.signature ?? '')) {
+    throw errors.forbidden('This upload link is not valid.');
+  }
+  if (Date.now() > expiresAt) throw errors.forbidden('This upload link has expired. Request a new one.');
+  const ticket = await findUploadTicket(input.ticketId);
+  if (!ticket) throw errors.notFound('Upload');
+  const limit = Math.min(Number(ticket.declared_bytes), config.storage.maxUploadBytes);
+  if (input.contentLength !== null && input.contentLength > limit) throw errors.fileTooLarge(input.contentLength, limit);
+  if (!(await reserveUpload(ticket.id))) throw errors.conflict('This upload link has already been used.');
+
+  try {
+    const stored = await getStorage().putStream({
+      key: ticket.storage_key, stream: input.stream, contentType: ticket.mime_type, maxBytes: limit,
+    });
+    return { sizeBytes: stored.sizeBytes };
+  } catch (error) {
+    await releaseUpload(ticket.id);
+    if (error instanceof ObjectTooLargeError) throw errors.fileTooLarge(limit + 1, limit);
+    throw errors.storage('The upload did not complete. Try again.', error);
+  }
+}
+
+/**
+ * Checks the stored bytes, whichever way they arrived, and returns their size.
+ * The declared type and size are claims by the client; this looks at the file.
+ */
+export async function verifyUpload(ticket: UploadTicketRow): Promise<number> {
+  const storage = getStorage();
+  const stored = await storage.head(ticket.storage_key);
+  if (!stored) throw errors.validation({ ticketId: 'No completed upload found. Upload the file first.' });
+  const reject = async (error: Error): Promise<never> => {
+    await storage.delete(ticket.storage_key).catch(() => undefined);
+    throw error;
+  };
+  if (stored.sizeBytes === 0) return reject(errors.emptyFile());
+  if (stored.sizeBytes > config.storage.maxUploadBytes) {
+    return reject(errors.fileTooLarge(stored.sizeBytes, config.storage.maxUploadBytes));
+  }
+  // Readers accept a few stray bytes before the header, so look near the start.
+  const start = await storage.getStart(ticket.storage_key, 1024);
+  if (!start.includes('%PDF-')) return reject(errors.invalidFileType('unknown content'));
+  return stored.sizeBytes;
+}

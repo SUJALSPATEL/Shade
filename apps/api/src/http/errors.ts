@@ -79,6 +79,8 @@ export const errors = {
 
   artifactNotReady: (message?: string) => new ApiError('ARTIFACT_NOT_READY', message ? { message } : {}),
 
+  sourceExpired: () => new ApiError('SOURCE_EXPIRED'),
+  rateLimited: (message?: string) => new ApiError('RATE_LIMITED', message ? { message } : {}),
   storage: (message: string, cause?: unknown) =>
     new ApiError('STORAGE_ERROR', { message, cause }),
 

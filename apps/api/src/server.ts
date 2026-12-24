@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
 import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
+import rateLimit from '@fastify/rate-limit';
 import { ERROR_MESSAGES, type ApiErrorBody } from '@shade/shared';
 import { config, describeConfig } from './config/env.js';
 import { registerAuth } from './auth/plugin.js';
@@ -18,10 +20,15 @@ import { registerRoutes, type AppDeps } from './routes/index.js';
 
 export async function buildServer(deps: AppDeps): Promise<FastifyInstance> {
   const app = Fastify({
-    logger: { level: config.logLevel },
-    // Trust the proxy for `request.ip` and protocol, since a real deployment
-    // terminates TLS in front of this process.
-    trustProxy: true,
+    logger: {
+      level: config.logLevel,
+      // Paths only: a query string can hold an upload signature.
+      serializers: { req: (request) => ({ method: request.method, path: request.url?.split('?')[0] }) },
+    },
+    genReqId: () => randomUUID(),
+    // How many proxies to believe. Trusting more than there are would let a
+    // client choose its own address, and with it its own rate limit.
+    trustProxy: (_address, hop) => hop < config.api.trustedProxyHops,
     // A ceiling for parsed JSON bodies. The raw upload path enforces its own
     // limit while streaming, so this only bounds ordinary API payloads.
     bodyLimit: 1024 * 1024,
@@ -47,7 +54,25 @@ export async function buildServer(deps: AppDeps): Promise<FastifyInstance> {
     },
   );
 
+  app.addHook('onRequest', async (request, reply) => {
+    reply.header('x-request-id', request.id).header('x-content-type-options', 'nosniff');
+  });
   registerAuth(app);
+  if (config.api.rateLimitPerMinute > 0) {
+    await app.register(rateLimit, {
+      // After authentication, so the limit follows the account and not its address.
+      hook: 'preHandler',
+      max: config.api.rateLimitPerMinute,
+      timeWindow: '1 minute',
+      keyGenerator: (request) => request.principal.userId ?? request.principal.sessionId ?? request.ip,
+      allowList: (request) => request.url.startsWith('/api/internal/') || request.url.startsWith('/api/health'),
+      // Shared between API instances when Redis is there; if it fails, requests pass.
+      ...(deps.redis ? { redis: deps.redis, nameSpace: 'shade:rate:' } : {}),
+      skipOnError: true,
+      errorResponseBuilder: (_request, context) =>
+        new ApiError('RATE_LIMITED', { message: `Too many requests. Try again in ${context.after}.` }),
+    });
+  }
 
   app.setErrorHandler<FastifyError>((error, request, reply) => {
     if (error instanceof ApiError) {
