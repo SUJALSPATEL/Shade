@@ -17,9 +17,9 @@ out/
 .env.development.local
 .env.production.local
 
-# Local object storage (raw uploads + generated artifacts)
+# Local object storage (raw uploads + generated artifacts). Not `storage/`:
+# that also matches apps/api/src/storage and silently dropped source files.
 .data/
-storage/
 
 # Python
 __pycache__/

@@ -1,0 +1,140 @@
+import type { Readable } from 'node:stream';
+
+/**
+ * Object storage abstraction.
+ *
+ * Every byte the platform touches — raw uploads, generated Markdown, generated
+ * JSON, extracted figures — goes through this interface. PostgreSQL stores the
+ * keys; this stores the payloads.
+ *
+ * The interface is intentionally the small set of operations the product
+ * actually performs today. Note what is *absent*: there is no `list()`, no
+ * `copy()`, and no public-URL concept. Adding them before a caller needs them
+ * would just be more surface for the S3 adapter to get subtly wrong.
+ */
+
+export interface PutObjectInput {
+  key: string;
+  body: Buffer | string;
+  contentType: string;
+  /** Arbitrary metadata, stored alongside the object where the backend allows. */
+  metadata?: Record<string, string>;
+}
+
+export interface StoredObject {
+  key: string;
+  sizeBytes: number;
+  contentType: string;
+  /** Present for local storage; S3 would expose an ETag here. */
+  etag: string | null;
+  lastModified: Date | null;
+}
+
+export interface ObjectStream {
+  stream: Readable;
+  sizeBytes: number;
+  contentType: string;
+}
+
+export class StorageError extends Error {
+  readonly key: string;
+
+  constructor(message: string, key: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = 'StorageError';
+    this.key = key;
+  }
+}
+
+export class ObjectNotFoundError extends StorageError {
+  constructor(key: string) {
+    super(`Object not found: ${key}`, key);
+    this.name = 'ObjectNotFoundError';
+  }
+}
+
+export interface UploadTarget {
+  url: string;
+  method: 'PUT' | 'POST';
+  headers: Record<string, string>;
+  expiresAt: Date;
+}
+
+export interface StorageService {
+  readonly driver: 'local' | 's3';
+
+  /** Writes an object, overwriting any existing value at `key`. */
+  put(input: PutObjectInput): Promise<StoredObject>;
+
+  /** Reads the whole object into memory. For artifacts, which are bounded. */
+  get(key: string): Promise<Buffer>;
+
+  /** Reads an object as a stream. Used for raw uploads and downloads. */
+  getStream(key: string): Promise<ObjectStream>;
+
+  /** Metadata only — no payload read. Returns `null` when absent. */
+  head(key: string): Promise<StoredObject | null>;
+
+  exists(key: string): Promise<boolean>;
+
+  delete(key: string): Promise<void>;
+
+  /**
+   * A URL the *client* can upload to directly, bypassing the API process.
+   *
+   * Returns `null` when the backend cannot sign uploads itself — the local
+   * filesystem adapter has no signing authority, so the presign service falls
+   * back to the API-mediated direct-upload endpoint. Callers must handle both.
+   * Anything returned is single-use and time-limited.
+   */
+  createUploadTarget(input: {
+    key: string;
+    contentType: string;
+    expiresInSeconds: number;
+    /** Backend-specific hint; the local adapter ignores it. */
+    maxBytes: number;
+  }): Promise<UploadTarget | null>;
+}
+
+/** Character codes below this, plus DEL, are never valid inside a key. */
+const CONTROL_CHAR_LIMIT = 32;
+const DELETE_CHAR = 127;
+
+function hasControlCharacter(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < CONTROL_CHAR_LIMIT || code === DELETE_CHAR) return true;
+  }
+  return false;
+}
+
+/**
+ * Rejects keys that could escape the storage root or collide across owners.
+ *
+ * Keys are built server-side from generated ids (`storageKeys.*`), so this is
+ * defence in depth rather than the primary control — but it runs on every
+ * write *and* every read, which is what stops a buggy or compromised caller
+ * from reaching outside its own prefix.
+ */
+export function assertSafeKey(key: string): void {
+  if (!key || key.length > 512) {
+    throw new StorageError('Storage key is empty or too long', key);
+  }
+  if (key.startsWith('/') || key.startsWith('\\')) {
+    throw new StorageError('Storage key must be relative', key);
+  }
+  if (/^[a-zA-Z]:/.test(key)) {
+    throw new StorageError('Storage key must not contain a drive letter', key);
+  }
+  if (key.includes('\\')) {
+    throw new StorageError('Storage key must use forward slashes', key);
+  }
+  if (hasControlCharacter(key)) {
+    throw new StorageError('Storage key contains control characters', key);
+  }
+  for (const segment of key.split('/')) {
+    if (segment === '' || segment === '.' || segment === '..') {
+      throw new StorageError('Storage key contains an empty or relative segment', key);
+    }
+  }
+}
