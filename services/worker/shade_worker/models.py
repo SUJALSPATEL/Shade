@@ -13,7 +13,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, SerializeAsAny, model_validator
 from pydantic.alias_generators import to_camel
 
-from .ir import SCHEMA_VERSION, DocumentChunk, PageInfo, Section
+from .ir import SCHEMA_VERSION, DocumentChunk, PageInfo, ParseWarning, Section
 
 JOB_PROTOCOL_VERSION = 2
 
@@ -99,7 +99,7 @@ class ParseResult(CamelModel):
     chunks: list[DocumentChunk]
     sections: list[Section]
     assets: list[AssetDescriptor]
-    warnings: list[str]
+    warnings: list[ParseWarning]
     metadata: ProcessorMetadata
 
 

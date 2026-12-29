@@ -9,7 +9,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Literal
 
-from ..ir import BoundingBox
+from ..ir import BoundingBox, ParseWarning
 
 
 @dataclass(slots=True)
@@ -143,3 +143,4 @@ class PageContent:
     vertical: list[Segment] = field(default_factory=list)
     #: Horizontal rules that bracket a table drawn without vertical lines.
     rule_groups: list[list[Box]] = field(default_factory=list)
+    warnings: list[ParseWarning] = field(default_factory=list)

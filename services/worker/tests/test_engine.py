@@ -10,10 +10,15 @@ import io
 
 import pytest
 from benchmarks import corpus, score
+from PIL import Image
 from reportlab.lib.pdfencrypt import StandardEncryption
+from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
-from shade_worker.engine.pipeline import DocumentError, parse_pdf
+from shade_worker.engine import layout, native
+from shade_worker.engine.geometry import Box, Cell, PageContent, Segment, TableRegion
+from shade_worker.engine.pipeline import DocumentError, _read_page, _render_crop, parse_pdf
 from shade_worker.engine.render import render
+from shade_worker.ir import DocumentChunk, TableCell, TableData
 
 
 def make_pdf(draw, **options) -> bytes:
@@ -77,6 +82,95 @@ def test_a_document_cannot_forge_a_page_marker() -> None:
     assert parsed.markdown.count("<!--") == 1
 
 
+def test_stamp_does_not_prevent_ocr_of_scanned_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Page:
+        bbox = (0, 0, 600, 800)
+        chars = [
+                {"text": c, "x0": 40 + i * 5, "x1": 44 + i * 5, "top": 20, "bottom": 30, "upright": True}
+            for i, c in enumerate("BATES 0001234567890123456789")
+        ]
+        images = [{"x0": 0, "x1": 600, "top": 0, "bottom": 800}]
+        curves: list[object] = []
+        annots: list[object] = []
+
+        def extract_words(self, **_: object) -> list[object]:
+            return [{"text": "BATES", "x0": 40, "x1": 80, "top": 20, "bottom": 30, "size": 10, "fontname": "Helvetica"}]
+
+    recognized = Segment("Scanned invoice body", Box(40, 40, 300, 80), 12, False, 0.9)
+    monkeypatch.setattr("shade_worker.engine.ocr.recognise", lambda *_: [recognized])
+    content = _read_page(1, Page(), object(), True)
+    assert content.kind == "scanned"
+    assert any(segment.text == recognized.text for segment in content.segments)
+    assert any(segment.text == "BATES" for segment in content.segments)
+
+
+def test_combined_scan_strips_trigger_ocr(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Page:
+        bbox = (0, 0, 600, 800)
+        chars: list[object] = []
+        images = [
+            {"x0": 0, "x1": 600, "top": 0, "bottom": 200},
+            {"x0": 0, "x1": 600, "top": 300, "bottom": 500},
+            {"x0": 0, "x1": 600, "top": 600, "bottom": 800},
+        ]
+        curves: list[object] = []
+        annots: list[object] = []
+        rects: list[object] = []
+        lines: list[object] = []
+
+        def extract_words(self, **_: object) -> list[object]:
+            return []
+
+        def filter(self, _: object) -> Page:
+            return self
+
+    recognized = Segment("Strip scan", Box(30, 30, 240, 70), 12, False, 0.9)
+    monkeypatch.setattr("shade_worker.engine.ocr.recognise", lambda *_: [recognized])
+    content = _read_page(1, Page(), object(), True)
+    assert content.kind == "scanned"
+    assert content.segments == [recognized]
+
+
+def test_page_edge_totals_are_not_reclassified_as_furniture() -> None:
+    pages = [
+        PageContent(n, 600, 800, "digital", [Segment(f"Total due: ${amount}", Box(40, 740, 260, 760), 10, False)])
+        for n, amount in enumerate(("1250.00", "1251.00", "1252.00"), 1)
+    ]
+    furniture = layout.split_furniture(pages)
+    assert all(page.segments for page in pages)
+    assert all(not blocks for blocks in furniture.values())
+
+
+def test_undrawn_table_text_is_attached_to_nearest_cell() -> None:
+    table = TableRegion(
+        Box(10, 10, 300, 100),
+        [Cell(0, 0, "Name", box=Box(10, 10, 100, 50)), Cell(0, 1, "", box=Box(100, 10, 300, 50)),
+         Cell(1, 0, "", box=Box(10, 50, 100, 100)), Cell(1, 1, "Amount", box=Box(100, 50, 300, 100))],
+        2, 2, 0, "ruled",
+    )
+    page = PageContent(1, 400, 400, "digital", tables=[table])
+    page.segments.append(Segment("125.00", Box(190, 75, 230, 90), 10))
+    blocks = layout.layout_page(page)
+    assert any(block.table and any("125.00" in cell.text for cell in block.table.cells) for block in blocks)
+
+
+def test_continued_table_keeps_a_page_marker_before_later_text() -> None:
+    def table(text: str, page: int, group: str) -> DocumentChunk:
+        return DocumentChunk(
+            chunk_id=f"p{page}_table", type="table", text=text, page_number=page,
+            bounding_box={"x": 0.1, "y": 0.1, "width": 0.8, "height": 0.2},
+            reading_order=page, group_id=group,
+            table=TableData(rows=1, cols=1, header_rows=0, method="ruled", cells=[TableCell(row=0, col=0, text=text)]),
+        )
+    next_text = DocumentChunk(
+        chunk_id="p2_text", type="paragraph", text="After table", page_number=2,
+        bounding_box={"x": 0.1, "y": 0.5, "width": 0.8, "height": 0.1}, reading_order=3,
+    )
+    text = render([table("First rows", 1, "t"), table("Continued rows", 2, "t"), next_text])
+    assert "<!-- page: 2 -->" in text
+    assert text.index("<!-- page: 2 -->") < text.index("After table")
+
+
 def test_page_images_and_figures_go_to_the_sink() -> None:
     seen = []
     parsed = parse_pdf(corpus.load("figures").pdf, sink=seen.append)
@@ -126,6 +220,56 @@ def test_blank_page_is_not_an_error() -> None:
 
 
 def test_scan_without_ocr_says_so() -> None:
-    with pytest.raises(DocumentError) as caught:
-        parse_pdf(corpus.load("scanned").pdf, ocr_enabled=False, previews=False)
-    assert caught.value.code == "NO_TEXT_LAYER"
+    parsed = parse_pdf(corpus.load("scanned").pdf, ocr_enabled=False, previews=False)
+    assert parsed.pages[0].kind == "scanned" and parsed.chunks == []
+    assert any(warning.code == "OCR_DISABLED_SCANNED_PAGE" for warning in parsed.warnings)
+
+
+def test_mixed_document_warns_when_scanned_page_is_skipped() -> None:
+    image = io.BytesIO()
+    Image.new("RGB", (600, 800), "white").save(image, "PNG")
+
+    def draw(page: canvas.Canvas) -> None:
+        page.drawString(72, 700, "Digital page with searchable text")
+        page.showPage()
+        page.drawImage(ImageReader(io.BytesIO(image.getvalue())), 0, 0, width=600, height=800)
+
+    parsed = parse_pdf(make_pdf(draw, pagesize=(600, 800)), ocr_enabled=False, previews=False)
+    assert any(warning.code == "OCR_DISABLED_SCANNED_PAGE" and warning.page_number == 2 for warning in parsed.warnings)
+
+
+def test_crop_box_excludes_hidden_text_and_uses_crop_coordinates(monkeypatch: pytest.MonkeyPatch) -> None:
+    class CroppedPage:
+        bbox = (100, 100, 500, 700)
+        chars = [{"text": "VISIBLE", "x0": 120, "x1": 180, "top": 120, "bottom": 140}]
+        images: list[object] = []
+        curves: list[object] = []
+        rects: list[object] = []
+        lines: list[object] = []
+        cropbox = (100, 100, 500, 700)
+
+        def crop(self, _: object, *, strict: bool) -> CroppedPage:
+            assert strict is False
+            return self
+
+    class PdfiumPage:
+        def get_mediabox(self) -> tuple[int, int, int, int]:
+            return 0, 0, 600, 800
+
+        def get_cropbox(self) -> tuple[int, int, int, int]:
+            return 100, 100, 500, 700
+
+    page = CroppedPage()
+    monkeypatch.setattr(native, "extract_annotations", lambda *_: ([], []))
+    monkeypatch.setattr(native, "extract_words", lambda *_: [Segment("VISIBLE", Box(20, 20, 80, 40), 10)])
+    monkeypatch.setattr(native, "extract_vertical_text", lambda *_: [])
+    content = _read_page(1, page, PdfiumPage(), True)
+    assert (content.width, content.height) == (400, 600)
+    assert _render_crop(PdfiumPage()) == (100, 100, 100, 100)
+
+
+def test_diagonal_watermark_is_filtered_and_rtl_runs_are_reordered() -> None:
+    assert native._vertical_angle({"matrix": (0, 1, -1, 0, 0, 0)})
+    assert not native._vertical_angle({"matrix": (0.707, 0.707, -0.707, 0.707, 0, 0)})
+    assert native._logical_rtl("םולש") == "שלום"
+    assert native._logical_rtl("يبرع") == "عربي"

@@ -102,9 +102,9 @@ def split_furniture(pages: list[PageContent]) -> dict[int, list[Block]]:
 
 
 def _furniture_key(segment: Segment, height: float) -> tuple[str, int]:
-    text = re.sub(r"\d+", "#", segment.text.lower())
-    if _FOLIO.match(segment.text):
-        text = "#"
+    # Only folios are allowed to vary by digits. A repeated invoice total or
+    # transaction row is body data even when its numeric value changes.
+    text = "#" if _FOLIO.match(segment.text) else segment.text.casefold()
     return text, round(segment.box.mid_y / height * 100)
 
 
@@ -137,6 +137,20 @@ def layout_page(page: PageContent) -> list[Block]:
             loose.append(segment)
         elif owner.figure is not None:
             owner.figure.text = f"{owner.figure.text} {segment.text}".strip()
+        elif owner.table is not None:
+            cells = [cell for cell in owner.table.cells if cell.box is not None]
+            if cells:
+                center_x, center_y = (segment.box.x0 + segment.box.x1) / 2, segment.box.mid_y
+                nearest = min(
+                    cells,
+                    key=lambda cell: (
+                        ((cell.box.x0 + cell.box.x1) / 2 - center_x) ** 2
+                        + (cell.box.mid_y - center_y) ** 2
+                    ),
+                )
+                nearest.text = f"{nearest.text} {segment.text}".strip()
+            else:
+                loose.append(segment)
     aside: list[Block] = []
     for segment in page.vertical:
         figure = next((b.figure for b in fixed if b.figure and b.box.contains_center(segment.box, 4)), None)

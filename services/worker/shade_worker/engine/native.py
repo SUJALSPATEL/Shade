@@ -6,7 +6,9 @@ paths. Its reading order is not used: ``layout`` decides that.
 
 from __future__ import annotations
 
+import math
 import re
+import unicodedata
 from typing import Any
 
 from .geometry import Box, Cell, FigureRegion, FormField, Link, Segment, TableRegion, union
@@ -33,7 +35,7 @@ def extract_vertical_text(page: Any, origin: tuple[float, float]) -> list[Segmen
     Read glyph by glyph it would scatter single letters through the body, so it
     is assembled along its own direction and kept apart from the main flow.
     """
-    glyphs = [c for c in page.chars if not c["upright"] and c["text"].strip()]
+    glyphs = [c for c in page.chars if not c["upright"] and _vertical_angle(c) and c["text"].strip()]
     strips: list[list[dict[str, Any]]] = []
     for glyph in sorted(glyphs, key=lambda c: ((c["x0"] + c["x1"]) / 2, c["top"])):
         middle = (glyph["x0"] + glyph["x1"]) / 2
@@ -62,8 +64,32 @@ def extract_vertical_text(page: Any, origin: tuple[float, float]) -> list[Segmen
                 continue
             text += (" " if gap > 0.12 * glyph["size"] else "") + glyph["text"]
             run.append(glyph)
+        text = _logical_rtl(text)
         close()
     return segments
+
+
+def _vertical_angle(glyph: dict[str, Any]) -> bool:
+    """Accept quarter-turn glyphs; diagonal watermark glyphs are not body text."""
+    matrix = glyph.get("matrix") or (1, 0, 0, 1, 0, 0)
+    angle = abs(math.degrees(math.atan2(matrix[1], matrix[0]))) % 180
+    return abs(angle - 90) <= 15
+
+
+def _logical_rtl(text: str) -> str:
+    """Restore reversed RTL runs while preserving embedded LTR number runs."""
+    chars = list(text)
+    index = 0
+    while index < len(chars):
+        if unicodedata.bidirectional(chars[index]) not in {"R", "AL", "AN"}:
+            index += 1
+            continue
+        end = index + 1
+        while end < len(chars) and unicodedata.bidirectional(chars[end]) in {"R", "AL", "AN", "NSM"}:
+            end += 1
+        chars[index:end] = reversed(chars[index:end])
+        index = end
+    return "".join(chars)
 
 
 def extract_words(page: Any, origin: tuple[float, float]) -> list[Segment]:
@@ -74,7 +100,7 @@ def extract_words(page: Any, origin: tuple[float, float]) -> list[Segment]:
     )
     return [
         Segment(
-            text=_WINANSI_BULLETS.sub("\u2022", w["text"]),
+            text=_logical_rtl(_WINANSI_BULLETS.sub("\u2022", w["text"])),
             box=_box(w, origin),
             size=float(w["size"]),
             bold=bool(_BOLD.search(w["fontname"])),

@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..ir import DocumentChunk, PageInfo, Section
+from ..ir import DocumentChunk, PageInfo, ParseWarning, Section
 from . import layout, native, ocr
 from .geometry import PageContent, union
 from .render import render
@@ -56,7 +56,7 @@ class ParsedDocument:
     author: str | None
     summary: str | None
     assets: list[Asset] = field(default_factory=list)
-    warnings: list[str] = field(default_factory=list)
+    warnings: list[ParseWarning] = field(default_factory=list)
 
 
 #: ``progress(phase, done, total)``. Also the point where a job can be stopped.
@@ -99,13 +99,14 @@ def parse_pdf(
     collected: list[Asset] = []
     deliver = sink or collected.append
     pdfium_document = open_document(data, max_pages=max_pages)
-    warnings: list[str] = []
+    warnings: list[ParseWarning] = []
     try:
         contents: list[PageContent] = []
         infos: list[PageInfo] = []
         total = len(pdfium_document)
         for content, pdfium_page in _read_pages(data, pdfium_document, warnings, ocr_enabled):
             contents.append(content)
+            warnings.extend(content.warnings)
             info = PageInfo(page_number=content.number, width=round(content.width, 2), height=round(content.height, 2), kind=content.kind)
             if previews:
                 asset = _render(pdfium_page, None, content, PREVIEW_DPI, f"page-{content.number:04d}.webp", "page")
@@ -138,9 +139,8 @@ def parse_pdf(
     progress("structure", total, total)
 
     if not any(c.text.strip() for c in chunks):
-        if any(p.kind == "scanned" for p in infos) and not ocr_enabled:
-            raise DocumentError("NO_TEXT_LAYER", "This PDF is a scan and OCR is disabled on this worker.")
-        warnings.append("No text was found in this document.")
+        if not any(w.code == "OCR_DISABLED_SCANNED_PAGE" for w in warnings):
+            warnings.append(ParseWarning(code="NO_EXTRACTABLE_TEXT", message="No text was found in this document."))
     return ParsedDocument(
         pages=infos, chunks=chunks, sections=sections, markdown=markdown,
         title=_title(metadata, chunks), author=(metadata.get("Author") or "").strip()[:500] or None,
@@ -148,7 +148,7 @@ def parse_pdf(
     )
 
 
-def _read_pages(data: bytes, pdfium_document: Any, warnings: list[str], ocr_enabled: bool) -> Iterator[tuple[PageContent, Any]]:
+def _read_pages(data: bytes, pdfium_document: Any, warnings: list[ParseWarning], ocr_enabled: bool) -> Iterator[tuple[PageContent, Any]]:
     import pdfplumber
 
     with pdfplumber.open(io.BytesIO(data)) as plumber:
@@ -167,29 +167,55 @@ def _read_pages(data: bytes, pdfium_document: Any, warnings: list[str], ocr_enab
                     if ocr_enabled:
                         content.segments = ocr.recognise(pdfium_page, width, height)
                         content.kind = "scanned" if content.segments else "empty"
-                    warnings.append(f"Page {index + 1} could not be read directly ({type(exc).__name__}); OCR was used instead.")
+                    if content.segments:
+                        message = f"Page {index + 1} could not be read directly ({type(exc).__name__}); OCR recovered text instead."
+                        code = "PAGE_READ_FALLBACK"
+                    elif ocr_enabled:
+                        message = f"Page {index + 1} could not be read directly ({type(exc).__name__}); OCR found no text, so content may be missing."
+                        code = "PAGE_TEXT_MAY_BE_MISSING"
+                    else:
+                        message = f"Page {index + 1} could not be read directly ({type(exc).__name__}); OCR is disabled, so content was skipped."
+                        code = "OCR_DISABLED_PAGE_SKIPPED"
+                    warnings.append(ParseWarning(code=code, message=message, page_number=index + 1))
                 yield content, pdfium_page
             finally:
                 pdfium_page.close()
 
 
 def _read_page(number: int, page: Any, pdfium_page: Any, ocr_enabled: bool) -> PageContent:
+    # pdfplumber defaults to the MediaBox. Crop before reading glyphs so text
+    # outside the visible page cannot enter outputs or evidence coordinates.
+    if getattr(page, "cropbox", None) is not None:
+        page = page.crop(page.cropbox, strict=False)
     x0, top, x1, bottom = page.bbox
     origin, width, height = (x0, top), x1 - x0, bottom - top
     glyphs = "".join(c["text"] for c in page.chars)
     visible = len(glyphs.strip())
-    coverage = max(
-        (max(0, min(i["x1"], x1) - max(i["x0"], x0)) * max(0, min(i["bottom"], bottom) - max(i["top"], top)) for i in page.images),
-        default=0,
-    ) / (width * height)
+    coverage = _coverage(
+        ((i["x0"], i["top"], i["x1"], i["bottom"]) for i in page.images),
+        (x0, top, x1, bottom),
+    )
+    text_coverage = _coverage(
+        ((c["x0"], c["top"], c["x1"], c["bottom"]) for c in page.chars if c.get("text", "").strip()),
+        (x0, top, x1, bottom),
+    )
     unmapped = glyphs.count("\ufffd") + 6 * glyphs.count("(cid:")
     unreadable = visible > 0 and unmapped / visible > 0.2
     drawn = len(page.curves) > 200  # text converted to outlines
     form_fields, links = native.extract_annotations(page, origin)
 
-    if unreadable or (visible < 20 and (coverage > 0.4 or drawn)):
-        segments = ocr.recognise(pdfium_page, width, height) if ocr_enabled else []
-        return PageContent(number, width, height, "scanned", segments, form_fields=form_fields)
+    image_scan = coverage > 0.4 and text_coverage < 0.1
+    if unreadable or image_scan or (visible < 20 and drawn):
+        recognized = ocr.recognise(pdfium_page, width, height) if ocr_enabled else []
+        digital = native.words_to_segments(native.extract_words(page, origin)) if image_scan and visible else []
+        segments = [
+            line for line in recognized
+            if not any(line.box.overlap_area(word.box) >= 0.5 * min(line.box.area, word.box.area) for word in digital)
+        ] + digital
+        warning = [] if ocr_enabled else [
+            ParseWarning(code="OCR_DISABLED_SCANNED_PAGE", message=f"Page {number} contains scanned content that was skipped because OCR is disabled.", page_number=number)
+        ]
+        return PageContent(number, width, height, "scanned", segments, form_fields=form_fields, warnings=warning)
     words = native.extract_words(page, origin)
     tables = native.extract_ruled_tables(page, words, origin) if page.rects or page.lines or page.curves else []
     figures = native.extract_figures(page, tables, origin, width, height)
@@ -211,9 +237,38 @@ def _read_page(number: int, page: Any, pdfium_page: Any, ocr_enabled: bool) -> P
     return PageContent(number, width, height, kind, segments, tables, figures, form_fields, links, vertical, rules)
 
 
+def _coverage(rectangles: Any, bounds: tuple[float, float, float, float]) -> float:
+    """Exact union coverage of clipped rectangles, so image strips add up."""
+    bx0, by0, bx1, by1 = bounds
+    clipped = []
+    for x0, y0, x1, y1 in rectangles:
+        rect = (max(x0, bx0), max(y0, by0), min(x1, bx1), min(y1, by1))
+        if rect[2] > rect[0] and rect[3] > rect[1]:
+            clipped.append(rect)
+    if not clipped:
+        return 0.0
+    xs = sorted({edge for rect in clipped for edge in (rect[0], rect[2])})
+    area = 0.0
+    for left, right in zip(xs, xs[1:]):
+        spans = sorted((rect[1], rect[3]) for rect in clipped if rect[0] < right and rect[2] > left)
+        if not spans:
+            continue
+        top, bottom = spans[0]
+        covered = 0.0
+        for start, end in spans[1:]:
+            if start > bottom:
+                covered += bottom - top
+                top, bottom = start, end
+            else:
+                bottom = max(bottom, end)
+        covered += bottom - top
+        area += (right - left) * covered
+    return area / max((bx1 - bx0) * (by1 - by0), 1)
+
+
 def _render(pdfium_page: Any, box: Any, content: PageContent, dpi: int, name: str, kind: str, caption: str | None = None) -> Asset:
     scale = min(dpi / 72, 2400 / max(content.width, content.height))
-    bitmap = pdfium_page.render(scale=scale)
+    bitmap = pdfium_page.render(scale=scale, crop=_render_crop(pdfium_page))
     try:
         image = bitmap.to_pil().convert("RGB")
     finally:
@@ -228,6 +283,16 @@ def _render(pdfium_page: Any, box: Any, content: PageContent, dpi: int, name: st
         image.save(out, "PNG")
         mime = "image/png"
     return Asset(name, out.getvalue(), mime, content.number, image.width, image.height, kind, caption)
+
+
+def _render_crop(pdfium_page: Any) -> tuple[float, float, float, float]:
+    """Crop PDFium's bitmap to the page CropBox (render crop order is L,B,R,T)."""
+    media = pdfium_page.get_mediabox()
+    crop = pdfium_page.get_cropbox()
+    return (
+        max(0.0, crop[0] - media[0]), max(0.0, crop[1] - media[1]),
+        max(0.0, media[2] - crop[2]), max(0.0, media[3] - crop[3]),
+    )
 
 
 def _export_figures(

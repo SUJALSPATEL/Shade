@@ -143,6 +143,7 @@ def render(chunks: list[DocumentChunk], profile: Profile = "standard", *, keep_f
     position = 0
     page = 0
     previous: DocumentChunk | None = None
+    pending_page_marker: int | None = None
 
     def emit(text: str) -> tuple[int, int]:
         nonlocal position
@@ -166,13 +167,17 @@ def render(chunks: list[DocumentChunk], profile: Profile = "standard", *, keep_f
         if joined:
             # A continued table stays one table; its page is in the JSON.
             emit("\n")
+            if chunk.page_number != page:
+                pending_page_marker = chunk.page_number
             page = chunk.page_number
         else:
             if parts:
                 emit("\n\n")
-            if chunk.page_number != page and profile != "compact":
-                marker = f"[p{chunk.page_number}]\n" if profile == "agent" else f"<!-- page: {chunk.page_number} -->\n\n"
+            marker_page = pending_page_marker or (chunk.page_number if chunk.page_number != page else None)
+            if marker_page is not None and profile != "compact":
+                marker = f"[p{marker_page}]\n" if profile == "agent" else f"<!-- page: {marker_page} -->\n\n"
                 emit(marker)
+            pending_page_marker = None
             page = chunk.page_number
         start, end = emit(text)
         if profile == "standard":

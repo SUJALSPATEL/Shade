@@ -122,8 +122,14 @@ export interface ParseResult {
     height: number;
     caption: string | null;
   }>;
-  warnings: string[];
+  warnings: ParseWarning[];
   metadata: { engine: string; version: string; durationMs: number; processedAt: IsoDateTime };
+}
+
+export interface ParseWarning {
+  code: string;
+  message: string;
+  page_number: number | null;
 }
 
 /* ── Extraction and classification ───────────────────────────────────────── */

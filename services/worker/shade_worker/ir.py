@@ -35,6 +35,14 @@ class IRModel(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
 
+class ParseWarning(IRModel):
+    """A result warning with a stable code and optional page location."""
+
+    code: str
+    message: str
+    page_number: int | None = None
+
+
 class BoundingBox(IRModel):
     x: float
     y: float
