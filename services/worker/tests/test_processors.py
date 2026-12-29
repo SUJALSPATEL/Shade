@@ -64,6 +64,21 @@ def test_extract_parses_first_when_needed(stored, settings, storage) -> None:
     assert {"document", "extraction", "standard"} <= {a.label for a in output.artifacts}
 
 
+def test_model_failure_preserves_parse_and_does_not_return_fabricated_values(stored, settings, storage) -> None:
+    class BrokenModel:
+        name = "fake"
+
+        def complete_json(self, **_):
+            raise ProviderError("unreadable response", retryable=True)
+
+    output = run(job("EXTRACT"), settings, storage, quiet, provider=lambda s: BrokenModel())
+    assert {"document", "standard", "extraction"} <= {artifact.label for artifact in output.artifacts}
+    unavailable = json.loads(storage.read(next(a.storage_key for a in output.artifacts if a.label == "extraction")))
+    assert unavailable["status"] == "unavailable"
+    assert unavailable["data"] == {} and unavailable["fields"] == []
+    assert output.metadata.engine == "shade-layout"
+
+
 def test_classify(stored, settings, storage) -> None:
     heading = "Quarterly"
     model = FakeModel({"class": [{"value": "report", "block": "p1_b001", "quote": heading}]})

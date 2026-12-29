@@ -62,7 +62,18 @@ def run(
     engine, version = ENGINE_NAME, ENGINE_VERSION
     if model is not None:
         report("EXTRACTING", 50, None)
-        artifact, usage = _with_model(envelope, result, model, storage, report)
+        try:
+            artifact, usage = _with_model(envelope, result, model, storage, report)
+        except ProviderError:
+            # Parsing is already durable work. Register those artifacts and an
+            # explicit unavailable model result instead of losing the parse or
+            # automatically repeating a potentially paid call on job retry.
+            artifact = _model_unavailable(envelope, storage)
+            artifacts.append(artifact)
+            return ProcessingOutput(
+                artifacts=artifacts, document=summary, metrics=metrics,
+                metadata=JobMetadata(engine=ENGINE_NAME, version=ENGINE_VERSION, duration_ms=int((time.monotonic() - started) * 1000)),
+            )
         artifacts.append(artifact)
         metrics.input_tokens, metrics.output_tokens = usage.input_tokens, usage.output_tokens
         engine, version = usage.provider, usage.model
@@ -70,6 +81,29 @@ def run(
         artifacts=artifacts, document=summary, metrics=metrics,
         metadata=JobMetadata(engine=engine, version=version, duration_ms=int((time.monotonic() - started) * 1000)),
     )
+
+
+def _model_unavailable(envelope: JobEnvelope, storage: Storage) -> ArtifactReport:
+    warning = "The model step did not complete. Parsing results were saved; retry model processing later."
+    prefix = f"artifacts/{envelope.document_id}/{envelope.job_id}"
+    if isinstance(envelope.input, ExtractJobInput):
+        body = {
+            "schemaVersion": 1, "schemaName": envelope.input.schema_name, "status": "unavailable",
+            "data": {}, "fields": [], "warnings": [warning],
+            "usage": None,
+        }
+        name, label = "extraction.json", "extraction"
+    else:
+        assert isinstance(envelope.input, ClassifyJobInput)
+        body = {
+            "schemaVersion": 1, "label": None, "status": "unavailable", "evidence": None,
+            "alternatives": [], "classes": [to_wire(item) for item in envelope.input.classes], "warnings": [warning],
+            "usage": None,
+        }
+        name, label = "classification.json", "classification"
+    body["createdAt"] = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    written = storage.write(f"{prefix}/{name}", json.dumps(body, ensure_ascii=False).encode(), MIME_JSON)
+    return ArtifactReport(type="JSON", storage_key=written.storage_key, mime_type=MIME_JSON, size_bytes=written.size_bytes, label=label)
 
 
 def _with_model(envelope: JobEnvelope, result: ParseResult, model: LLMProvider, storage: Storage, report: Report):
