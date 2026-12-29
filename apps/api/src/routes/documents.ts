@@ -103,6 +103,7 @@ export async function registerDocumentRoutes(app: FastifyInstance, deps: AppDeps
       pageCount: parse.document.pageCount,
       pages: parse.pages,
       chunks: parse.chunks.filter((chunk) => (!page || chunk.page_number === page) && (!type || chunk.type === type)),
+      warnings: parse.warnings,
     };
     return response;
   });

@@ -50,6 +50,7 @@ export interface SessionResponse {
   user: User | null;
   /** Anonymous sessions are issued a quota; users are not metered here. */
   jobsRemaining: number | null;
+  modelOperationsEnabled: boolean;
   /**
    * Documents created anonymously in this browser session that were claimed by
    * the account on sign-in. Lets the UI say "we moved 1 document into your
@@ -110,6 +111,7 @@ export interface ChunksResponse {
   pageCount: number;
   pages: PageInfo[];
   chunks: DocumentChunk[];
+  warnings: import('../document.js').ParseWarning[];
 }
 
 export interface SectionsResponse {

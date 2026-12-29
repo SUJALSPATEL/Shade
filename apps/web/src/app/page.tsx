@@ -403,8 +403,8 @@ function ClosingCta() {
 const PRINCIPLES: { icon: 'trace' | 'structure' | 'null'; title: string; body: string }[] = [
   {
     icon: 'trace',
-    title: 'Every value is traceable',
-    body: 'A field is not just a string. It points at the page and the rectangle it was read from, so you can put the answer next to the source and see for yourself.',
+    title: 'Source evidence stays visible',
+    body: 'Parsed blocks include their page and position. Extracted fields include supporting evidence and a status so you can review the model’s interpretation against the source.',
   },
   {
     icon: 'structure',
@@ -413,8 +413,8 @@ const PRINCIPLES: { icon: 'trace' | 'structure' | 'null'; title: string; body: s
   },
   {
     icon: 'null',
-    title: 'Nothing is invented',
-    body: 'A field the document does not answer comes back empty. A value whose quoted passage is not in the document is withheld, so a wrong answer is not dressed up as a right one.',
+    title: 'Review evidence with every answer',
+    body: 'Model results can include interpretations. Shade shows their evidence and status, and withholds values that cannot be grounded in the parsed document.',
   },
 ];
 

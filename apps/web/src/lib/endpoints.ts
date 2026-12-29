@@ -64,7 +64,7 @@ export const uploads = {
    * The client describes the file; the server decides the storage key. Nothing
    * about where the bytes land is decided here.
    */
-  presign: (input: { filename: string; mimeType: string; sizeBytes: number; projectId?: string | null }) =>
+  presign: (input: { filename: string; mimeType: string; sizeBytes: number; projectId?: string | null }, signal?: AbortSignal) =>
     request<PresignUploadResponse>('/api/uploads/presign', {
       method: 'POST',
       body: {
@@ -73,6 +73,7 @@ export const uploads = {
         sizeBytes: input.sizeBytes,
         ...(input.projectId ? { projectId: input.projectId } : {}),
       },
+      signal,
     }),
 
   /**
@@ -165,7 +166,8 @@ export const documents = {
       projectId?: string | null;
       operation?: Operation;
     } & OperationInputs,
-  ) => request<CreateDocumentResponse>('/api/documents', { method: 'POST', body: input }),
+    signal?: AbortSignal,
+  ) => request<CreateDocumentResponse>('/api/documents', { method: 'POST', body: input, signal }),
 
   list: (params: { projectId?: string; limit?: number; cursor?: string } = {}) =>
     request<ListResponse<DocumentWithJob>>(`/api/documents${queryString(params)}`),

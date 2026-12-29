@@ -77,7 +77,7 @@ test('reading leaves no session behind; uploading creates one', async () => {
   const visitor = new Client(app);
   const before = await count();
   assert.equal((await visitor.call('GET', '/api/health/live')).status, 200);
-  assert.equal((await visitor.call('GET', '/api/auth/session')).body.principal.sessionId, null);
+  assert.equal((await visitor.call('GET', '/api/auth/session')).status, 401);
   assert.deepEqual((await visitor.call('GET', '/api/documents')).body.data, []);
   assert.equal(visitor.cookie, '');
   await visitor.upload();

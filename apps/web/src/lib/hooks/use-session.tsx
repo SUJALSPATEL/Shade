@@ -91,6 +91,12 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     void refresh();
   }, [refresh]);
 
+  useEffect(() => {
+    const onUnauthorized = () => void refresh();
+    window.addEventListener('shade:unauthorized', onUnauthorized);
+    return () => window.removeEventListener('shade:unauthorized', onUnauthorized);
+  }, [refresh]);
+
   const adopt = useCallback((next: SessionResponse) => {
     setSession(next);
     setError(null);

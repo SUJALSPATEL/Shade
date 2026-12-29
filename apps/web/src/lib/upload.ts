@@ -83,6 +83,7 @@ export function describeUploadProblem(file: File): string | null {
 /** Uploads a file and starts its first job. */
 export async function uploadAndProcess(request: UploadRequest): Promise<UploadOutcome> {
   const { file, operation, projectId, signal, onProgress, ...inputs } = request;
+  signal?.throwIfAborted();
 
   const problem = describeUploadProblem(file);
   if (problem) throw new Error(problem);
@@ -97,7 +98,7 @@ export async function uploadAndProcess(request: UploadRequest): Promise<UploadOu
     mimeType: file.type || 'application/pdf',
     sizeBytes: file.size,
     projectId: projectId ?? null,
-  });
+  }, signal);
 
   onProgress?.({ phase: 'uploading', fraction: 0 });
 
@@ -106,6 +107,8 @@ export async function uploadAndProcess(request: UploadRequest): Promise<UploadOu
     onProgress: (fraction) => onProgress?.({ phase: 'uploading', fraction }),
   });
 
+  signal?.throwIfAborted();
+
   onProgress?.({ phase: 'creating', fraction: 0.5 });
 
   const created = await documents.create({
@@ -113,7 +116,7 @@ export async function uploadAndProcess(request: UploadRequest): Promise<UploadOu
     ...(projectId ? { projectId } : {}),
     operation,
     ...inputs,
-  });
+  }, signal);
 
   onProgress?.({ phase: 'creating', fraction: 1 });
 

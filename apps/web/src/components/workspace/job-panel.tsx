@@ -171,7 +171,7 @@ export function JobPanel({
 }
 
 const STATUS: Record<ExtractionStatus, { label: string; tone: BadgeTone; hint: string }> = {
-  verified: { label: 'Verified', tone: 'positive', hint: 'The quoted passage is in the document and states this value.' },
+  verified: { label: 'Verified', tone: 'positive', hint: 'The system matched the supplied evidence and assigned this status. Review the value against the source.' },
   inferred: { label: 'Inferred', tone: 'info', hint: 'The passage is in the document, but the value interprets it.' },
   unverified: { label: 'Withheld', tone: 'warning', hint: 'The quoted passage is not in the document, so the value is withheld.' },
   missing: { label: 'Not found', tone: 'neutral', hint: 'The document does not state this.' },

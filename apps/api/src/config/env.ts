@@ -90,6 +90,8 @@ const schema = z.object({
   TRUSTED_PROXY_HOPS: z.coerce.number().int().min(0).max(10).default(0),
   COOKIE_SAMESITE: z.enum(['lax', 'strict', 'none']).default('lax'),
   WORKER_PYTHON: z.string().default(''),
+  LLM_PROVIDER: z.enum(['', 'anthropic', 'openai-compatible']).default(''),
+  LLM_API_KEY: z.string().default(''),
 });
 
 function parseConfig() {
@@ -150,6 +152,7 @@ export const config = {
     cookieName: 'shade_session',
     cookieSameSite: raw.COOKIE_SAMESITE,
   },
+  model: { operationsAvailable: Boolean(raw.LLM_PROVIDER && raw.LLM_API_KEY) },
 
   database: {
     url: raw.DATABASE_URL,

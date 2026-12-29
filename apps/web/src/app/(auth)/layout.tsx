@@ -47,7 +47,7 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
           <div className="mt-8 space-y-3">
             {[
               'Every region returned with a page and a bounding box.',
-              'Each extracted value carries its own confidence.',
+              'Each extracted value carries evidence and a status; Shade does not provide confidence scores.',
               'Raw bytes stay in object storage — never in the database.',
             ].map((line) => (
               <p key={line} className="flex gap-2.5 text-[0.8125rem] leading-relaxed text-ink-muted">

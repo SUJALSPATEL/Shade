@@ -3712,13 +3712,20 @@
             "items": {
               "$ref": "#/components/schemas/DocumentChunk"
             }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ParseWarning"
+            }
           }
         },
         "required": [
           "documentId",
           "pageCount",
           "pages",
-          "chunks"
+          "chunks",
+          "warnings"
         ]
       },
       "SectionsResponse": {

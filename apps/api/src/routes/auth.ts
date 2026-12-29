@@ -41,6 +41,9 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
   /** Current principal — a user, or the anonymous session the browser holds. */
   app.get('/api/auth/session', async (request) => {
     const principal = request.principal;
+    if (!principal.userId && !principal.sessionId) {
+      throw errors.unauthenticated('There is no active session. Sign in or start a new session.');
+    }
     const user = principal.userId
       ? {
           id: principal.userId,
@@ -55,6 +58,7 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
       principal,
       user,
       jobsRemaining: principal.jobsRemaining,
+      modelOperationsEnabled: config.model.operationsAvailable,
     };
     return response;
   });
@@ -95,6 +99,7 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
       user,
       jobsRemaining: null,
       claimedDocumentCount,
+      modelOperationsEnabled: config.model.operationsAvailable,
     };
     return reply.code(201).send(response);
   });
@@ -128,6 +133,7 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
       },
       user,
       jobsRemaining: null,
+      modelOperationsEnabled: config.model.operationsAvailable,
       claimedDocumentCount,
     };
     return response;

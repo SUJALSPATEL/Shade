@@ -27,11 +27,12 @@ import { cn } from '@/lib/cn';
 /* ── Block parsing ───────────────────────────────────────────────────────── */
 
 type Align = 'left' | 'right';
+interface ListItem { text: string; value?: number; children: ListItem[] }
 
 type Block =
   | { kind: 'heading'; level: number; text: string }
   | { kind: 'paragraph'; text: string }
-  | { kind: 'list'; ordered: boolean; items: string[] }
+  | { kind: 'list'; ordered: boolean; items: ListItem[] }
   | { kind: 'table'; headers: string[]; align: Align[]; rows: string[][] }
   | { kind: 'image'; alt: string; src: string }
   | { kind: 'page'; page: number }
@@ -42,8 +43,8 @@ type Block =
 const IMAGE_LINE = /^!\[([^\]]*)\]\(([^)\s]+)\)$/;
 const PAGE_MARKER = /^<!--\s*page:\s*(\d+)\s*-->$/;
 const HEADING = /^(#{1,6})\s+(.*)$/;
-const BULLET = /^\s*[-*+]\s+(.*)$/;
-const ORDERED = /^\s*\d+[.)]\s+(.*)$/;
+const BULLET = /^(\s*)[-*+]\s+(.*)$/;
+const ORDERED = /^(\s*)(\d+)[.)]\s+(.*)$/;
 const QUOTE = /^>\s?(.*)$/;
 const FENCE = /^```/;
 const HR = /^\s*(?:-\s*){3,}$|^\s*(?:\*\s*){3,}$|^\s*(?:_\s*){3,}$/;
@@ -145,13 +146,26 @@ export function parseMarkdown(source: string): Block[] {
 
     if (BULLET.test(line) || ORDERED.test(line)) {
       const ordered = ORDERED.test(line);
+      const items: ListItem[] = [];
+      const parents: Array<{ item: ListItem; indent: number }> = [];
       const pattern = ordered ? ORDERED : BULLET;
-      const items: string[] = [];
 
       while (index < lines.length) {
         const match = pattern.exec(lineAt(index));
         if (!match) break;
-        items.push((match[1] ?? '').trim());
+        const indentation = (match[1] ?? '').replaceAll('\t', '    ').length;
+        const item: ListItem = { text: '', children: [] };
+        if (ordered) {
+          item.text = (match[3] ?? '').trim();
+          item.value = Number(match[2]);
+        } else {
+          item.text = (match[2] ?? '').trim();
+        }
+        while (parents.length > 0 && (parents.at(-1)?.indent ?? 0) >= indentation) parents.pop();
+        const parent = parents.at(-1);
+        if (parent) parent.item.children.push(item);
+        else items.push(item);
+        parents.push({ item, indent: indentation });
         index += 1;
       }
 
@@ -344,12 +358,7 @@ function renderBlock(
       return <p>{renderInline(block.text, key)}</p>;
 
     case 'list': {
-      const items = block.items.map((item, itemIndex) => (
-        <li key={itemIndex}>
-          {renderInline(item.replace(/^\[( |x)\] /, (_, mark) => (mark === 'x' ? '☑ ' : '☐ ')), `${key}-${itemIndex}`)}
-        </li>
-      ));
-      return block.ordered ? <ol>{items}</ol> : <ul>{items}</ul>;
+      return renderList(block.items, block.ordered, key);
     }
 
     case 'table':
@@ -418,4 +427,14 @@ function renderBlock(
     default:
       return null;
   }
+}
+
+function renderList(items: ListItem[], ordered: boolean, key: string): React.ReactNode {
+  const children = items.map((item, itemIndex) => (
+    <li key={itemIndex} value={ordered ? item.value : undefined}>
+      {renderInline(item.text.replace(/^\[( |x)\] /, (_, mark) => (mark === 'x' ? '☑ ' : '☐ ')), `${key}-${itemIndex}`)}
+      {item.children.length > 0 ? renderList(item.children, item.children[0]?.value !== undefined, `${key}-${itemIndex}-nested`) : null}
+    </li>
+  ));
+  return ordered ? <ol start={items[0]?.value ?? 1}>{children}</ol> : <ul>{children}</ul>;
 }

@@ -8,6 +8,7 @@ import {
   type DocumentChunk,
   type DocumentSection,
   type MarkdownProfile,
+  type ParseWarning,
 } from '@shade/shared';
 import { CopyButton, DownloadButton } from '@/components/ui/copy-button';
 import { Select } from '@/components/ui/input';
@@ -27,6 +28,7 @@ interface PanelProps {
   documentId: string;
   filename: string;
   chunks: DocumentChunk[];
+  warnings: ParseWarning[];
   activePage: number;
   selection: Selection | null;
   onSelect: (selection: Selection) => void;
@@ -51,6 +53,20 @@ export function ParsePanel(props: PanelProps) {
           ]}
         />
       </div>
+      {props.warnings.length > 0 ? (
+        <div role="status" aria-label="Parse warnings" className="space-y-1 border-b border-warning/30 bg-warning/5 px-4 py-3 text-sm text-warning">
+          {props.warnings.map((warning, index) => (
+            <p key={`${warning.code}-${warning.page_number ?? 'document'}-${index}`}>
+              {warning.page_number ? `Page ${warning.page_number}: ` : ''}{warning.message}
+            </p>
+          ))}
+        </div>
+      ) : null}
+      {props.chunks.length === 0 && props.warnings.length === 0 ? (
+        <div role="status" className="border-b border-line bg-raised px-4 py-3 text-sm text-ink-muted">
+          No extractable text was found in this PDF. It may contain scanned pages with OCR disabled or pages without readable content.
+        </div>
+      ) : null}
       <div className="min-h-0 flex-1 overflow-auto">
         {tab === 'markdown' ? <MarkdownTab {...props} /> : null}
         {tab === 'blocks' ? <ChunkList {...props} /> : null}

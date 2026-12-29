@@ -14,9 +14,9 @@ ADE's column comes from its public [documentation](https://docs.landing.ai/ade/a
 | Handwriting, formulas, checkboxes in scans | Yes, on its Pro model | No. Form fields in digital PDFs work |
 | Descriptions of figures | Yes, with a figure type | No. Figures are saved as images with their captions |
 | Confidence | Per word, on one model | OCR text only |
-| Languages | Many, including non-Latin scripts | OCR tested in English only. Digital text: any |
+| Languages | Many, including non-Latin scripts | OCR is tested in English; digital text follows the PDF text layer, and Split is primarily suited to English |
 | **Extract** | JSON Schema or Pydantic | JSON Schema, Pydantic or a form |
-| Source of each value | Yes | Yes, and values without a real source are withheld |
+| Source of each value | Yes | Results include evidence and a status; verify values against the source before relying on them |
 | Model | Its own | Yours: Claude or any OpenAI-compatible server |
 | **Classify** | Per page | Per document |
 | **Split** | Separates a file into its documents | Different: finds passages by description. Separating files is not built |

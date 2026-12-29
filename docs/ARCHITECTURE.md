@@ -54,7 +54,7 @@ How the engine works, page by page:
 
 ## Extraction
 
-The model must quote the passage behind each value. The worker then looks for that quote in the document. A value is `verified` if the passage exists and shows it, `inferred` if the passage exists but the value interprets it, and withheld if the passage does not exist. A missing value stays null. The answer is also validated against the schema. Text from a document is passed as data, and instructions in it cannot change what is stored: only schema fields with evidence are kept.
+The model must quote the passage behind each value. The worker then checks that evidence against the exact parsed text sent to the model. Values can be `verified`, `inferred` or `unverified`; a value may be an interpretation, and verification correctness depends on the semantic grounding checks. A missing value stays null. The answer is also validated against the schema. Text from a document is passed as data, and instructions in it cannot change what is stored: only schema fields with evidence are kept.
 
 ## Contracts
 
@@ -64,7 +64,7 @@ The model must quote the passage behind each value. The worker then looks for th
 
 - Every query for a document, job or file includes its owner. Someone else's id answers 404, never 403.
 - API keys and session tokens are stored as hashes. Keys cannot manage keys. Passwords use scrypt.
-- Upload links are signed and work once. The API key is never sent to a storage URL.
+- Upload tickets can create one document. S3 presigned URLs may be replayed until expiry; the API binds the validated source digest to the document and the worker rejects later byte changes. The API key is never sent to a storage URL.
 - Files from uploads are served with a policy that blocks scripts.
 - The worker authenticates with a shared token. The API refuses to start in production with development secrets.
 - Logs hold ids, sizes and timings, not document text, credentials or query strings.

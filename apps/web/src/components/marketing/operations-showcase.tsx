@@ -22,7 +22,7 @@ const DETAIL: Record<Operation, { points: string[]; href: string; cta: string }>
     points: [
       'Headings, lists, tables and captions rebuilt as Markdown',
       'JSON with sections, table cells, figures and form fields',
-      'Every block with its page and exact position',
+      'Every block with its page and bounding box',
     ],
     href: '/parse',
     cta: 'Open Parse',
@@ -34,7 +34,7 @@ const DETAIL: Record<Operation, { points: string[]; href: string; cta: string }>
       'A value whose passage cannot be found is withheld, not guessed',
     ],
     href: '/parse',
-    cta: 'Open Extract',
+    cta: 'Try Parse with a PDF',
   },
   SPLIT: {
     points: [
@@ -43,7 +43,7 @@ const DETAIL: Record<Operation, { points: string[]; href: string; cta: string }>
       'Answers in milliseconds, with no model involved',
     ],
     href: '/parse',
-    cta: 'Open Split',
+    cta: 'Try Parse with a PDF',
   },
   CLASSIFY: {
     points: [
@@ -52,7 +52,7 @@ const DETAIL: Record<Operation, { points: string[]; href: string; cta: string }>
       'It quotes the passage that decided it',
     ],
     href: '/parse',
-    cta: 'Open Classify',
+    cta: 'Try Parse with a PDF',
   },
 };
 

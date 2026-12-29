@@ -159,6 +159,7 @@ function Quickstart() {
   const steps = [
     {
       title: 'Command line',
+      description: 'The CLI is not published to npm yet. These commands work after building and linking the CLI package from the Shade repository.',
       code: `export SHADE_BASE_URL=${origin}
 export SHADE_API_KEY=shade_…
 
@@ -219,6 +220,7 @@ curl -s "${origin}/api/documents/$DOCUMENT_ID/markdown?profile=agent" \\
               <h3 className="text-[0.8125rem] font-medium text-ink">{step.title}</h3>
               <CopyButton value={step.code} variant="ghost" />
             </div>
+            {'description' in step ? <p className="mb-2 text-xs leading-relaxed text-ink-muted">{step.description}</p> : null}
             <pre className="overflow-x-auto rounded-lg bg-code p-4 font-mono text-xs leading-relaxed text-code-ink">
               {step.code}
             </pre>

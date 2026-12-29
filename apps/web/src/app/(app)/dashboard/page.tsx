@@ -58,9 +58,9 @@ export default function DashboardPage() {
     const counts = summary.data?.counts ?? {};
     return {
       documents: all.length,
-      projects: projects.data?.data.length ?? 0,
-      parsed: counts.DOCUMENT_PARSED ?? 0,
-      failed: counts.JOB_FAILED ?? 0,
+      projects: projects.data?.data.length,
+      parsed: summary.data ? counts.DOCUMENT_PARSED ?? 0 : undefined,
+      failed: summary.data ? counts.JOB_FAILED ?? 0 : undefined,
     };
   }, [all, projects.data, summary.data]);
 
@@ -101,13 +101,13 @@ export default function DashboardPage() {
             value={truncated ? `${totals.documents}+` : totals.documents}
             hint={truncated ? 'More than the first 100' : 'In your workspace'}
           />
-          <StatCard label="Projects" value={totals.projects} hint="Groups of documents" />
-          <StatCard label="Parse runs" value={totals.parsed} tone="accent" hint="Completed" />
+          <StatCard label="Projects" value={totals.projects ?? '—'} hint={projects.error ? 'Could not load projects' : 'Groups of documents'} />
+          <StatCard label="Parse runs" value={totals.parsed ?? '—'} tone="accent" hint={summary.error ? 'Could not load activity totals' : 'Completed'} />
           <StatCard
             label="Failed jobs"
-            value={totals.failed}
-            tone={totals.failed > 0 ? 'danger' : 'default'}
-            hint={totals.failed > 0 ? 'Worth a look in History' : 'None'}
+            value={totals.failed ?? '—'}
+            tone={(totals.failed ?? 0) > 0 ? 'danger' : 'default'}
+            hint={summary.error ? 'Could not load activity totals' : (totals.failed ?? 0) > 0 ? 'Worth a look in History' : 'None'}
           />
         </div>
 
@@ -152,6 +152,7 @@ export default function DashboardPage() {
             emptyTitle="No activity yet"
             emptyDescription="Upload a document and every job Shade runs on it lands here."
           />
+          {activity.error && !activity.data ? <ErrorState error={activity.error} onRetry={activity.reload} compact /> : null}
         </Card>
       </div>
 

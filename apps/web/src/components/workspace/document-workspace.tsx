@@ -22,6 +22,7 @@ import { Tabs } from '@/components/ui/tabs';
 import { documents as documentsApi, jobs as jobsApi } from '@/lib/endpoints';
 import { useJobPoll } from '@/lib/hooks/use-job-poll';
 import { useResource } from '@/lib/hooks/use-resource';
+import { useSession } from '@/lib/hooks/use-session';
 import { INITIAL_DRAFT, type OperationDraft } from '@/lib/operation-inputs';
 import { ClassifyPanel } from './classify-panel';
 import { DocumentViewer } from './document-viewer';
@@ -54,6 +55,14 @@ export function DocumentWorkspace({
   const [selection, setSelection] = useState<Selection | null>(null);
   const [draft, setDraft] = useState<OperationDraft>(INITIAL_DRAFT);
   const [startError, setStartError] = useState<string | null>(null);
+  const { session } = useSession();
+  const operations = OPERATIONS.filter((operation) =>
+    operation !== 'EXTRACT' && operation !== 'CLASSIFY' ? true : session?.modelOperationsEnabled,
+  );
+
+  useEffect(() => {
+    if (!operations.includes(view)) setView('PARSE');
+  }, [operations, view]);
 
   const detail = useResource(`document:${documentId}`, (signal) => documentsApi.get(documentId, signal));
   const reload = detail.reload;
@@ -149,7 +158,7 @@ export function DocumentWorkspace({
               aria-label="Operation"
               value={view}
               onValueChange={setView}
-              items={OPERATIONS.map((operation) => ({
+              items={operations.map((operation) => ({
                 value: operation,
                 label: running?.operation === operation ? `${OPERATION_LABELS[operation]}…` : OPERATION_LABELS[operation],
               }))}
@@ -180,6 +189,7 @@ export function DocumentWorkspace({
                     documentId={documentId}
                     filename={document.filename}
                     chunks={chunks}
+                    warnings={content.data.warnings}
                     activePage={activePage}
                     selection={selection}
                     onSelect={select}

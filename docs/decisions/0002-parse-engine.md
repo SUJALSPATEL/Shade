@@ -8,4 +8,4 @@ Status: accepted
 
 **Alternatives.** PyMuPDF is faster, but AGPL or a paid licence. Tesseract needs a system install. Docling, Marker, PaddleOCR-VL and similar model-based parsers were **not evaluated**: they download hundreds of megabytes to several gigabytes and are slow without a GPU. A cloud API or vision model would send every page to a third party and charge for it.
 
-**Consequences.** Text comes from the file itself, so it is exact and fast on digital PDFs. Rules based on geometry are weaker than learned models on unusual layouts, handwriting and poor scans. The output format does not depend on the engine, so a model-based one can be added for the pages that need it.
+**Consequences.** Digital text is read from the PDF text layer, while scans use OCR when enabled. Layout reconstruction can lose or misplace content on unusual, damaged or cropped pages, so parser warnings and source review matter. Rules based on geometry are weaker than learned models on unusual layouts, handwriting and poor scans. The output format does not depend on the engine, so a model-based one can be added for the pages that need it.

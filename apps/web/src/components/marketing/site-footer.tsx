@@ -113,7 +113,7 @@ export function SiteFooter({ className }: { className?: string }) {
             © {new Date().getFullYear()} Shade. Built for documents that resist a template.
           </p>
           <p className="font-mono text-[0.6875rem] text-ink-faint">
-            Markdown first. Everything traceable.
+            Markdown first. Source evidence for review.
           </p>
         </div>
       </div>

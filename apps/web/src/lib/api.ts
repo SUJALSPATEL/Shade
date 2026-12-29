@@ -97,6 +97,9 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   if (response.status === 204) return undefined as T;
 
   if (!response.ok) {
+    if (response.status === 401 && typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('shade:unauthorized'));
+    }
     throw new ApiError(response.status, await readErrorBody(response));
   }
 
