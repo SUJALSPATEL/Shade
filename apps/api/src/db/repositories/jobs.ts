@@ -268,3 +268,23 @@ export async function findExpiredLeases(limit: number): Promise<Array<{ id: stri
   );
   return result.rows;
 }
+
+/** Loads the current durable job payload for a one-shot Cloud Run execution. */
+export async function findJobEnvelope(jobId: string, db: Queryable = { query }): Promise<JobEnvelope | null> {
+  const result = await db.query<JobRow & { filename: string; mime_type: string; size_bytes: string; source_key: string | null; source_sha256: string | null; parse_key: string | null }>(
+    `SELECT j.*, d.filename, d.mime_type, d.size_bytes, d.source_sha256,
+            CASE WHEN d.source_deleted_at IS NULL THEN d.storage_key END AS source_key,
+            (SELECT a.storage_key FROM artifacts a
+              WHERE a.job_id = d.parse_job_id AND a.type = 'JSON' AND a.label = 'document') AS parse_key
+       FROM processing_jobs j JOIN documents d ON d.id = j.document_id
+      WHERE j.id = $1 AND j.status = 'QUEUED' AND j.next_attempt_at <= now()`,
+    [jobId],
+  );
+  const row = result.rows[0];
+  if (!row) return null;
+  return {
+    protocolVersion: 2, jobId: row.id, documentId: row.document_id, operation: row.operation, input: row.input,
+    document: { filename: row.filename, mimeType: row.mime_type, sizeBytes: Number(row.size_bytes), sourceSha256: row.source_sha256, storageKey: row.source_key, parseKey: row.parse_key },
+    attempt: row.attempts, enqueuedAt: new Date().toISOString(),
+  };
+}

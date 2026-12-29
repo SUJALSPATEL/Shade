@@ -69,6 +69,19 @@ test('only one worker can claim an attempt', async () => {
   assert.equal((await winner.start(jobId)).body.claimed, true);
 });
 
+test('one-shot worker can load only an authenticated queued envelope', async () => {
+  const { jobId } = await owner.document({ operation: 'PARSE' });
+  const denied = await app.inject({ method: 'GET', url: `/api/internal/jobs/${jobId}/envelope` });
+  assert.equal(denied.statusCode, 401);
+  const loaded = await app.inject({
+    method: 'GET', url: `/api/internal/jobs/${jobId}/envelope`,
+    headers: { 'x-worker-token': 'test-worker-token' },
+  });
+  assert.equal(loaded.statusCode, 200);
+  assert.equal(loaded.json().jobId, jobId);
+  assert.equal(loaded.json().attempt, 1);
+});
+
 test('a retryable failure backs off, then runs again under a new attempt', async () => {
   const { jobId } = await owner.document({ operation: 'PARSE' });
   await worker.start(jobId);

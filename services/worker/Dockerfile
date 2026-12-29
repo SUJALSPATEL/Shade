@@ -13,4 +13,4 @@ RUN python -m shade_worker --version && python -c "from shade_worker.engine.ocr 
 RUN useradd --uid 1000 --create-home shade && mkdir -p /data && chown shade:shade /data
 USER shade
 # No HTTP port. The supervisor restarts crashed consumers and drains on SIGTERM.
-CMD ["python", "-m", "shade_worker"]
+ENTRYPOINT ["python", "-m", "shade_worker"]

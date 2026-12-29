@@ -294,13 +294,13 @@ async function assertArtifactsStored(job: JobRow, artifacts: ArtifactReport[]): 
   if (missing) throw errors.validation({ artifacts: `${missing.storageKey} is not in storage.` });
 }
 
-export async function failJob(jobId: string, report: JobFailReport): Promise<void> {
+export async function failJob(jobId: string, report: JobFailReport): Promise<boolean> {
   const code = (JOB_ERROR_CODES as readonly string[]).includes(report.error.code)
     ? (report.error.code as JobErrorCode)
     : 'PROCESSOR_ERROR';
-  await withTransaction(async (tx) => {
+  return withTransaction(async (tx) => {
     const job = await lockAttempt(jobId, report.attempt, tx);
-    await settleFailure(job, { ...report.error, code }, tx);
+    return settleFailure(job, { ...report.error, code }, tx);
   });
 }
 
@@ -309,7 +309,7 @@ const RETRY_MAX_SECONDS = 15 * 60;
 const MAX_ATTEMPTS_WITH_HANDOVERS = 20;
 
 /** Retries with exponential backoff while attempts remain; otherwise the job fails for good. */
-async function settleFailure(job: JobRow, error: JobError, tx: PoolClient): Promise<void> {
+async function settleFailure(job: JobRow, error: JobError, tx: PoolClient): Promise<boolean> {
   // A worker being replaced is not a sign of trouble: hand the job over at once,
   // and do not count it. The ceiling stops a job from being passed on for ever.
   const handover = error.code === 'WORKER_SHUTDOWN' && job.max_attempts < MAX_ATTEMPTS_WITH_HANDOVERS;
@@ -320,7 +320,7 @@ async function settleFailure(job: JobRow, error: JobError, tx: PoolClient): Prom
     );
     await requeueJob(job.id, error, { delaySeconds: handover ? 0 : backoff, extraAttempts: handover ? 1 : 0 }, tx);
     await reflectJobStatus(job.document_id, 'QUEUED', tx);
-    return;
+    return true;
   }
   await markJobEnded(job.id, 'FAILED', error, tx);
   await reflectJobStatus(job.document_id, 'FAILED', tx);
@@ -338,6 +338,7 @@ async function settleFailure(job: JobRow, error: JobError, tx: PoolClient): Prom
     },
     tx,
   );
+  return false;
 }
 
 const COMPLETION: Record<Operation, { type: ActivityType; verb: string }> = {

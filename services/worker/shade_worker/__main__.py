@@ -8,6 +8,7 @@ import sys
 import threading
 
 from . import __version__
+from .callbacks import CallbackClient, CallbackError
 from .config import ConfigError, Settings
 from .logs import configure_logging
 from .queue import JobQueueError, RedisJobQueue
@@ -21,6 +22,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="shade_worker", description="Shade document-processing worker.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--once", action="store_true", help="take at most one job from the queue, then exit")
+    mode.add_argument("--job-id", help="load and process one durable API job, then exit (Cloud Run Job mode)")
     mode.add_argument("--stdin", action="store_true", help="run the job envelope given on standard input (no Redis)")
     mode.add_argument("--check", action="store_true", help="check configuration, Redis and storage, then exit")
     parser.add_argument("--version", action="version", version=f"shade-worker {__version__}")
@@ -38,6 +40,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.stdin:
         outcome = build_runner(settings, None).handle(sys.stdin.buffer.read().decode())
         return 0 if outcome in ("completed", "failed", "skipped", "abandoned") else 1
+    if args.job_id:
+        callbacks = CallbackClient(settings.api_url, settings.worker_token, settings.worker_id)
+        try:
+            payload = callbacks.fetch_envelope(args.job_id)
+        except CallbackError as exc:
+            logger.error("job.load_failed", extra={"job_id": args.job_id, "reason": str(exc)})
+            return 1
+        from .runtime import JobRunner
+        outcome = JobRunner(settings, create_storage(settings), callbacks).handle(payload)
+        return 0 if outcome in ("completed", "failed", "skipped") else 1
     if args.once:
         consume(settings, threading.Event(), once=True)
         return 0

@@ -44,6 +44,25 @@ class CallbackClient:
         self._open = opener or urllib.request.urlopen
         self._sleep = sleep
 
+    def fetch_envelope(self, job_id: str) -> str:
+        """Load a one-shot job envelope from the authenticated API."""
+        request = urllib.request.Request(
+            f"{self.api_url}/api/internal/jobs/{job_id}/envelope", method="GET",
+            headers={"X-Worker-Token": self.token},
+        )
+        try:
+            with self._open(request, timeout=TIMEOUT_SECONDS) as response:
+                raw = response.read()
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise CallbackError(f"Could not load job envelope: {exc}") from exc
+        try:
+            value = json.loads(raw)
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise CallbackError("Job envelope response was malformed JSON") from exc
+        if not isinstance(value, dict) or value.get("jobId") != job_id:
+            raise CallbackError("Job envelope response did not match the requested job")
+        return json.dumps(value)
+
     def start(self, job_id: str, attempt: int) -> int | None:
         """Claim the job. Returns the lease in seconds, or None if not ours to run."""
         # One lease identity per delivery. HTTP retries inside _post reuse this

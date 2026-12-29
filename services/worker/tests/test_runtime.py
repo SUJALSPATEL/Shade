@@ -21,6 +21,51 @@ from shade_worker.storage import StorageError
 DONE = ProcessingOutput(artifacts=[], document=JobDocumentSummary(page_count=1), metadata=JobMetadata(engine="e", version="1", duration_ms=1))
 
 
+def test_one_shot_fetches_matching_authenticated_envelope() -> None:
+    seen = {}
+
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+        def read(self): return json.dumps({"jobId": "job-1", "protocolVersion": 2}).encode()
+
+    def opener(request, timeout):
+        seen["url"] = request.full_url
+        seen["token"] = request.get_header("X-worker-token")
+        return Response()
+
+    callbacks = CallbackClient("https://api.example", "shared-secret", "worker", opener=opener)
+    assert json.loads(callbacks.fetch_envelope("job-1"))["jobId"] == "job-1"
+    assert seen == {"url": "https://api.example/api/internal/jobs/job-1/envelope", "token": "shared-secret"}
+
+
+def test_job_id_cli_runs_exactly_one_loaded_job(monkeypatch, settings, storage) -> None:
+    from shade_worker import __main__ as cli
+    from shade_worker import runtime
+
+    calls = []
+
+    class Callbacks:
+        def __init__(self, *_): pass
+        def fetch_envelope(self, job_id):
+            assert job_id == "job-1"
+            return payload()
+
+    class Runner:
+        def __init__(self, *_, **__): pass
+        def handle(self, value):
+            calls.append(value)
+            return "completed"
+
+    monkeypatch.setattr(cli.Settings, "from_env", lambda *_: settings)
+    monkeypatch.setattr(cli, "configure_logging", lambda *_: None)
+    monkeypatch.setattr(cli, "CallbackClient", Callbacks)
+    monkeypatch.setattr(cli, "create_storage", lambda *_: storage)
+    monkeypatch.setattr(runtime, "JobRunner", Runner)
+    assert cli.main(["--job-id", "job-1"]) == 0
+    assert len(calls) == 1
+
+
 def runner(settings, storage, process, callbacks=None, **more) -> tuple[JobRunner, FakeCallbacks]:
     callbacks = callbacks or FakeCallbacks()
     return JobRunner(settings, storage, callbacks, process=process, **more), callbacks

@@ -30,10 +30,9 @@ async function main(): Promise<void> {
 
   // Both address families. Listening on IPv4 alone makes every "localhost" call
   // wait two seconds on Windows, where the name resolves to ::1 first.
-  await app.listen({ port: config.api.port, host: '::' }).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== 'EAFNOSUPPORT' && error.code !== 'EADDRNOTAVAIL') throw error;
-    return app.listen({ port: config.api.port, host: '0.0.0.0' });
-  });
+  const port = Number(process.env.PORT ?? config.api.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new Error('PORT must be a valid TCP port.');
+  await app.listen({ port, host: '0.0.0.0' });
   if (dispatcher.kind === 'inline') {
     app.log.warn('QUEUE_DRIVER=inline: this process starts the Python worker once per job. For development only.');
   }

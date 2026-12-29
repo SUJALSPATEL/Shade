@@ -229,3 +229,18 @@ test('housekeeping removes what was abandoned', async () => {
   assert.equal(await getStorage().head(documentKey), null);
   assert.equal((await sql('SELECT 1 FROM documents WHERE id = $1', [documentId])).rowCount, 0);
 });
+
+test('maintenance reports dispatch failures so Cloud Tasks can retry reconciliation', async () => {
+  dispatcher.down = true;
+  try {
+    await new Client(app).document({ operation: 'PARSE' });
+    const tick = await app.inject({
+      method: 'POST', url: '/api/internal/maintenance/tick',
+      headers: { 'x-worker-token': 'test-worker-token' },
+    });
+    assert.equal(tick.statusCode, 503);
+    assert.match(tick.json().error.message, /dispatch/);
+  } finally {
+    dispatcher.down = false;
+  }
+});

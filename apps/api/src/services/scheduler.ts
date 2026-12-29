@@ -13,6 +13,7 @@ import { deleteDocument, sweepSources } from './sources.js';
 export interface TickReport {
   recovered: number;
   dispatched: number;
+  failedSteps: string[];
   sourcesDeleted?: number;
   uploadsDeleted?: number;
   sessionsDeleted?: number;
@@ -33,11 +34,13 @@ export async function runMaintenance(
   log: FastifyBaseLogger,
   options: { housekeeping: boolean },
 ): Promise<TickReport> {
+  const failedSteps: string[] = [];
   // One failing step must not stop the others.
   const step = async (name: string, run: () => Promise<number>): Promise<number> => {
     try {
       return await run();
     } catch (error) {
+      failedSteps.push(name);
       log.error({ err: error, step: name }, 'Maintenance step failed');
       return 0;
     }
@@ -45,6 +48,7 @@ export async function runMaintenance(
   const report: TickReport = {
     recovered: await step('recover', recoverExpiredLeases),
     dispatched: await step('dispatch', () => dispatchDue(dispatcher)),
+    failedSteps,
   };
   if (options.housekeeping) {
     report.sourcesDeleted = await step('sources', () => sweepSources());
