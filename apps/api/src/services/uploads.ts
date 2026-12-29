@@ -3,8 +3,10 @@ import { createHash } from 'node:crypto';
 import type { Readable } from 'node:stream';
 import { buildLocalUploadUrl, verifyUploadTicketSignature } from '../auth/tokens.js';
 import { config } from '../config/env.js';
+import { withTransaction } from '../db/client.js';
 import type { DocumentOwner } from '../db/repositories/documents.js';
-import { createUploadTicket, findUploadTicket, releaseUpload, reserveUpload, type UploadTicketRow } from '../db/repositories/tickets.js';
+import { createUploadTicket, deleteTicket, findUploadTicket, releaseUpload, reserveUpload, type UploadTicketRow } from '../db/repositories/tickets.js';
+import { reserveAccountStorage, releaseAccountStorageReservation } from '../db/repositories/storage-usage.js';
 import { errors } from '../http/errors.js';
 import { ObjectTooLargeError, getStorage } from '../storage/index.js';
 
@@ -25,20 +27,32 @@ export async function presignUpload(input: {
   const storageKey = storageKeys.raw(
     input.owner.userId ?? input.owner.sessionId ?? 'anonymous', uploadId, sanitizeFilename(input.filename),
   );
-  const ticket = await createUploadTicket({
-    owner: input.owner,
-    storageKey,
-    filename: input.filename,
-    mimeType: input.mimeType,
-    declaredBytes: input.sizeBytes,
-    ttlSeconds: uploadTicketTtlSeconds,
+  const ticket = await withTransaction(async (tx) => {
+    if (input.owner.userId) await reserveAccountStorage(input.owner.userId, input.sizeBytes, config.storage.accountQuotaBytes, tx);
+    return createUploadTicket({
+      owner: input.owner,
+      storageKey,
+      filename: input.filename,
+      mimeType: input.mimeType,
+      declaredBytes: input.sizeBytes,
+      ttlSeconds: uploadTicketTtlSeconds,
+    }, tx);
   });
-  const target = await getStorage().createUploadTarget({
-    key: storageKey,
-    contentType: input.mimeType,
-    expiresInSeconds: uploadTicketTtlSeconds,
-    sizeBytes: input.sizeBytes,
-  });
+  let target;
+  try {
+    target = await getStorage().createUploadTarget({
+      key: storageKey,
+      contentType: input.mimeType,
+      expiresInSeconds: uploadTicketTtlSeconds,
+      sizeBytes: input.sizeBytes,
+    });
+  } catch (error) {
+    await withTransaction(async (tx) => {
+      const removed = await deleteTicket(ticket.id, tx);
+      if (removed) await releaseAccountStorageReservation(removed.owner_user_id, Number(removed.declared_bytes), tx);
+    });
+    throw error;
+  }
   return {
     ticketId: ticket.id,
     uploadUrl: target?.url ?? buildLocalUploadUrl(ticket.id, ticket.expires_at.getTime()),
@@ -97,8 +111,9 @@ export async function verifyUpload(ticket: UploadTicketRow): Promise<{ sizeBytes
     throw error;
   };
   if (data.length === 0) return reject(errors.emptyFile());
-  if (data.length > config.storage.maxUploadBytes) {
-    return reject(errors.fileTooLarge(data.length, config.storage.maxUploadBytes));
+  const maxBytes = Math.min(config.storage.maxUploadBytes, Number(ticket.declared_bytes));
+  if (data.length > maxBytes) {
+    return reject(errors.fileTooLarge(data.length, maxBytes));
   }
   // Readers accept a few stray bytes before the header, so look near the start.
   if (!data.subarray(0, 1024).includes(Buffer.from('%PDF-'))) return reject(errors.invalidFileType('unknown content'));

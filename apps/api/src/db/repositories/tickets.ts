@@ -104,16 +104,21 @@ export async function spendTicket(ticketId: string, documentId: string, db: Quer
   );
 }
 
+export async function deleteTicket(ticketId: string, db: Queryable): Promise<UploadTicketRow | null> {
+  const result = await db.query<UploadTicketRow>('DELETE FROM upload_tickets WHERE id = $1 RETURNING *', [ticketId]);
+  return result.rows[0] ?? null;
+}
+
+export async function listExpiredTickets(limit: number): Promise<UploadTicketRow[]> {
+  const result = await query<UploadTicketRow>(
+    `SELECT * FROM upload_tickets
+      WHERE expires_at < now() - interval '1 hour'
+      ORDER BY expires_at LIMIT $1`, [limit],
+  );
+  return result.rows;
+}
+
 /**
  * Removes tickets well past expiry. The hour of grace covers an upload that was
  * accepted at the last moment. Returns the keys of uploads nobody used.
  */
-export async function takeExpiredTickets(limit: number): Promise<string[]> {
-  const result = await query<{ storage_key: string; document_id: string | null }>(
-    `DELETE FROM upload_tickets WHERE id IN (
-       SELECT id FROM upload_tickets WHERE expires_at < now() - interval '1 hour' LIMIT $1 FOR UPDATE SKIP LOCKED)
-     RETURNING storage_key, document_id`,
-    [limit],
-  );
-  return result.rows.filter((row) => !row.document_id).map((row) => row.storage_key);
-}

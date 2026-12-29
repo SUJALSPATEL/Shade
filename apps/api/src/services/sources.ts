@@ -3,6 +3,8 @@ import { deleteDocumentRow, findDocumentRow, restoreSource, takeExpiredSources }
 import { storageKeysForDocument } from '../db/repositories/artifacts.js';
 import { errors } from '../http/errors.js';
 import { getStorage } from '../storage/index.js';
+import { withTransaction } from '../db/client.js';
+import { releaseAccountStorageUsage } from '../db/repositories/storage-usage.js';
 
 /**
  * Deletes uploaded files that are due. Results outlive their source: everything
@@ -35,5 +37,9 @@ export async function deleteDocument(documentId: string, owner: DocumentOwner): 
   } catch (error) {
     throw errors.storage('Some stored files could not be deleted. Try again.', error);
   }
-  await deleteDocumentRow(documentId, owner);
+  await withTransaction(async (tx) => {
+    if (await deleteDocumentRow(documentId, owner, tx)) {
+      await releaseAccountStorageUsage(row.owner_user_id, Number(row.size_bytes), tx);
+    }
+  });
 }

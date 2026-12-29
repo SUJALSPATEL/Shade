@@ -2,7 +2,9 @@ import type { FastifyBaseLogger } from 'fastify';
 import { purgeExpiredSessions } from '../auth/sessions.js';
 import { config } from '../config/env.js';
 import { findDocumentsOfExpiredSessions } from '../db/repositories/documents.js';
-import { takeExpiredTickets } from '../db/repositories/tickets.js';
+import { deleteTicket, listExpiredTickets } from '../db/repositories/tickets.js';
+import { releaseAccountStorageReservation } from '../db/repositories/storage-usage.js';
+import { withTransaction } from '../db/client.js';
 import type { JobDispatcher } from '../queue/dispatcher.js';
 import { getStorage } from '../storage/index.js';
 import { dispatchDue, recoverExpiredLeases } from './jobs.js';
@@ -47,9 +49,24 @@ export async function runMaintenance(
   if (options.housekeeping) {
     report.sourcesDeleted = await step('sources', () => sweepSources());
     report.uploadsDeleted = await step('uploads', async () => {
-      const keys = await takeExpiredTickets(200);
-      for (const key of keys) await getStorage().delete(key);
-      return keys.length;
+      let removed = 0;
+      for (const ticket of await listExpiredTickets(200)) {
+        if (!ticket.document_id) {
+          try {
+            await getStorage().delete(ticket.storage_key);
+          } catch {
+            continue; // Keep the ticket and reservation so the next sweep retries.
+          }
+        }
+        await withTransaction(async (tx) => {
+          const deleted = await deleteTicket(ticket.id, tx);
+          if (deleted && !deleted.document_id) {
+            await releaseAccountStorageReservation(deleted.owner_user_id, Number(deleted.declared_bytes), tx);
+          }
+          if (deleted) removed += 1;
+        });
+      }
+      return removed;
     });
     report.sessionsDeleted = await step('sessions', async () => {
       for (const { id, sessionId } of await findDocumentsOfExpiredSessions(50)) {

@@ -10,6 +10,7 @@ import {
   type DocumentOwner,
 } from '../db/repositories/documents.js';
 import { listJobsForDocument } from '../db/repositories/jobs.js';
+import { commitAccountStorageReservation } from '../db/repositories/storage-usage.js';
 import { findProject } from '../db/repositories/projects.js';
 import { lockTicketForOwner, spendTicket } from '../db/repositories/tickets.js';
 import { errors } from '../http/errors.js';
@@ -50,6 +51,7 @@ export async function createDocumentFromTicket(input: {
       tx,
     );
     await spendTicket(ticket.id, document.id, tx);
+    await commitAccountStorageReservation(ticket.owner_user_id, Number(ticket.declared_bytes), sizeBytes, tx);
     await scheduleSourceDeletion(document.id, config.sourceRetention.unused, tx);
     await recordActivity(
       {

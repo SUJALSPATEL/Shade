@@ -80,6 +80,7 @@ const schema = z.object({
   WORKER_LEASE_SECONDS: z.coerce.number().int().min(15).max(3600).default(60),
   JOB_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(3),
   MAX_ACTIVE_JOBS: z.coerce.number().int().min(1).default(50),
+  ACCOUNT_STORAGE_QUOTA_BYTES: z.coerce.number().int().min(1).default(5_368_709_120),
   SCHEDULER_INTERVAL_SECONDS: z.coerce.number().min(0).max(300).default(5),
   SOURCE_RETENTION_MINUTES: z.coerce.number().int().min(0).default(0),
   FAILED_SOURCE_RETENTION_MINUTES: z.coerce.number().int().min(0).default(60),
@@ -172,6 +173,7 @@ export const config = {
       : resolve(repoRoot, raw.STORAGE_LOCAL_ROOT),
     uploadTicketTtlSeconds: raw.UPLOAD_TICKET_TTL_SECONDS,
     maxUploadBytes: raw.MAX_UPLOAD_BYTES,
+    accountQuotaBytes: raw.ACCOUNT_STORAGE_QUOTA_BYTES,
     s3: {
       bucket: raw.S3_BUCKET,
       region: raw.S3_REGION,

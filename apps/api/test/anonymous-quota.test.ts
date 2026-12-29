@@ -23,7 +23,8 @@ function signedAddress(address: string) {
 }
 
 function uniqueAddress() {
-  return `198.51.100.${Math.floor(Math.random() * 254) + 1}`;
+  const random = crypto.randomUUID().replaceAll('-', '');
+  return `2001:db8:${random.slice(0, 4)}:${random.slice(4, 8)}:${random.slice(8, 12)}:${random.slice(12, 16)}::1`;
 }
 
 async function uploaded(client: InstanceType<typeof Client>, address: string): Promise<string> {

@@ -264,9 +264,9 @@ export async function assignDocumentToProject(
   return result.rowCount === 1;
 }
 
-export async function deleteDocumentRow(documentId: string, owner: DocumentOwner): Promise<boolean> {
+export async function deleteDocumentRow(documentId: string, owner: DocumentOwner, db: Queryable = { query }): Promise<boolean> {
   const clause = ownerClause(owner, 2);
-  const result = await query(`DELETE FROM documents d WHERE d.id = $1 AND ${clause.sql}`, [
+  const result = await db.query(`DELETE FROM documents d WHERE d.id = $1 AND ${clause.sql}`, [
     documentId,
     ...clause.params,
   ]);
