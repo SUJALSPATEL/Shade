@@ -36,13 +36,14 @@ export async function createDocumentFromTicket(input: {
     if (!ticket) throw errors.validation({ ticketId: 'Unknown upload. Request a new upload link.' });
     if (ticket.document_id) return { documentId: ticket.document_id, created: false };
 
-    const sizeBytes = await verifyUpload(ticket);
+    const { sizeBytes, sha256 } = await verifyUpload(ticket);
     const document = await createDocument(
       {
         owner: input.owner,
         projectId: input.projectId,
         filename: ticket.filename,
         storageKey: ticket.storage_key,
+        sourceSha256: sha256,
         mimeType: ticket.mime_type,
         sizeBytes,
       },

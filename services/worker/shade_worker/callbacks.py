@@ -15,6 +15,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from typing import Any
+from uuid import uuid4
 
 from .models import JobError, ProcessingOutput, to_wire
 
@@ -45,7 +46,9 @@ class CallbackClient:
 
     def start(self, job_id: str, attempt: int) -> int | None:
         """Claim the job. Returns the lease in seconds, or None if not ours to run."""
-        reply = self._post(job_id, "start", attempt, {"workerId": self.worker_id})
+        # One lease identity per delivery. HTTP retries inside _post reuse this
+        # identity, while a duplicate queue message gets a distinct one.
+        reply = self._post(job_id, "start", attempt, {"workerId": f"{self.worker_id}-{uuid4().hex}"})
         return int(reply["leaseSeconds"]) if reply.get("claimed") else None
 
     def progress(self, job_id: str, attempt: int, stage: str, percent: int, message: str | None = None) -> None:
@@ -73,7 +76,15 @@ class CallbackClient:
             try:
                 with self._open(request, timeout=TIMEOUT_SECONDS) as response:
                     raw = response.read()
-                return json.loads(raw) if raw else {}
+                try:
+                    reply = json.loads(raw) if raw else {}
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    last = CallbackError(f"{action} returned malformed JSON: {type(exc).__name__}")
+                    continue
+                if not isinstance(reply, dict):
+                    last = CallbackError(f"{action} returned an invalid response shape")
+                    continue
+                return reply
             except urllib.error.HTTPError as exc:
                 if exc.code == 409:
                     raise LeaseLost(f"{action} refused: this attempt no longer owns {job_id}") from exc

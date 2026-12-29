@@ -1,4 +1,5 @@
 import type { Principal } from '@shade/shared';
+import { verifiedClientAddress } from './client-address.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { config } from '../config/env.js';
 import { principalForApiKey } from '../db/repositories/api-keys.js';
@@ -9,6 +10,7 @@ import { createSession, resolvePrincipal } from './sessions.js';
 declare module 'fastify' {
   interface FastifyRequest {
     principal: Principal;
+    clientAddress: string;
   }
 }
 
@@ -33,6 +35,9 @@ export function registerAuth(app: FastifyInstance): void {
   app.decorateRequest('principal', null as unknown as Principal);
   app.addHook('onRequest', async (request, reply) => {
     request.principal = visitor();
+    const address = singleHeader(request.headers['x-shade-client-address']);
+    const signature = singleHeader(request.headers['x-shade-client-address-signature']);
+    request.clientAddress = verifiedClientAddress(address, signature, config.api.clientAddressSecret, request.ip);
     if (request.url.startsWith('/api/internal/') || request.url.startsWith('/api/health')) return;
 
     const authorization = request.headers.authorization;
@@ -51,6 +56,10 @@ export function registerAuth(app: FastifyInstance): void {
     if (principal) request.principal = principal;
     else clearSessionCookie(reply);
   });
+}
+
+function singleHeader(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? undefined : value;
 }
 
 /** Cookies are sent by any page; a state change must come from one of our own origins. */

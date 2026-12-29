@@ -87,6 +87,7 @@ def parse_pdf(
     data: bytes,
     *,
     max_pages: int = 1000,
+    max_scanned_pages: int = 50,
     extract_images: bool = True,
     keep_furniture: bool = False,
     previews: bool = True,
@@ -99,6 +100,17 @@ def parse_pdf(
     collected: list[Asset] = []
     deliver = sink or collected.append
     pdfium_document = open_document(data, max_pages=max_pages)
+    try:
+        scanned_pages = _count_scanned_pages(data)
+    except Exception:
+        pdfium_document.close()
+        raise
+    if scanned_pages > max_scanned_pages:
+        pdfium_document.close()
+        raise DocumentError(
+            "SCANNED_PAGE_LIMIT_EXCEEDED",
+            f"This PDF has {scanned_pages} scanned pages; the limit is {max_scanned_pages}. Reduce the scan or ask an administrator to raise MAX_SCANNED_PAGES.",
+        )
     warnings: list[ParseWarning] = []
     try:
         contents: list[PageContent] = []
@@ -235,6 +247,32 @@ def _read_page(number: int, page: Any, pdfium_page: Any, ocr_enabled: bool) -> P
     segments += native.words_to_segments(framed, gap_em=0.6) if framed else []
     kind = "digital" if words or tables or figures or form_fields or vertical else "empty"
     return PageContent(number, width, height, kind, segments, tables, figures, form_fields, links, vertical, rules)
+
+
+def _count_scanned_pages(data: bytes) -> int:
+    """Preflight page geometry before any OCR model is loaded or invoked."""
+    import pdfplumber
+
+    scanned = 0
+    with pdfplumber.open(io.BytesIO(data)) as document:
+        for source in document.pages:
+            page = source.crop(source.cropbox, strict=False) if getattr(source, "cropbox", None) else source
+            x0, top, x1, bottom = page.bbox
+            glyphs = "".join(char["text"] for char in page.chars)
+            visible = len(glyphs.strip())
+            coverage = _coverage(
+                ((image["x0"], image["top"], image["x1"], image["bottom"]) for image in page.images),
+                (x0, top, x1, bottom),
+            )
+            text_coverage = _coverage(
+                ((char["x0"], char["top"], char["x1"], char["bottom"]) for char in page.chars if char["text"].strip()),
+                (x0, top, x1, bottom),
+            )
+            unmapped = glyphs.count("\ufffd") + 6 * glyphs.count("(cid:")
+            unreadable = visible > 0 and unmapped / visible > 0.2
+            if unreadable or (coverage > 0.4 and text_coverage < 0.1) or (visible < 20 and len(page.curves) > 200):
+                scanned += 1
+    return scanned
 
 
 def _coverage(rectangles: Any, bounds: tuple[float, float, float, float]) -> float:

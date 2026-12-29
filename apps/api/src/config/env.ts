@@ -54,6 +54,8 @@ const schema = z.object({
     .min(16, 'SHADE_SECRET must be at least 16 characters — see .env.example'),
   SESSION_TTL_DAYS: z.coerce.number().int().min(1).max(365).default(30),
   ANONYMOUS_JOB_QUOTA: z.coerce.number().int().min(0).max(100).default(1),
+  ANONYMOUS_DAILY_JOB_QUOTA: z.coerce.number().int().min(0).max(100).default(1),
+  CLIENT_ADDRESS_SECRET: z.string().default(''),
 
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required — copy .env.example to .env'),
   PGPOOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
@@ -134,6 +136,7 @@ export const config = {
       .map((origin) => origin.trim())
       .filter(Boolean),
     trustedProxyHops: raw.TRUSTED_PROXY_HOPS,
+    clientAddressSecret: raw.CLIENT_ADDRESS_SECRET,
     rateLimitPerMinute: raw.RATE_LIMIT_PER_MINUTE,
     authRateLimitPerMinute: raw.AUTH_RATE_LIMIT_PER_MINUTE,
   },
@@ -142,6 +145,7 @@ export const config = {
     secret: raw.SHADE_SECRET,
     sessionTtlDays: raw.SESSION_TTL_DAYS,
     anonymousJobQuota: raw.ANONYMOUS_JOB_QUOTA,
+    anonymousDailyJobQuota: raw.ANONYMOUS_DAILY_JOB_QUOTA,
     /** Cookie name for the session token. */
     cookieName: 'shade_session',
     cookieSameSite: raw.COOKIE_SAMESITE,

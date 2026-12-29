@@ -58,21 +58,20 @@ export async function buildServer(deps: AppDeps): Promise<FastifyInstance> {
     reply.header('x-request-id', request.id).header('x-content-type-options', 'nosniff');
   });
   registerAuth(app);
-  if (config.api.rateLimitPerMinute > 0) {
-    await app.register(rateLimit, {
-      // After authentication, so the limit follows the account and not its address.
-      hook: 'preHandler',
-      max: config.api.rateLimitPerMinute,
-      timeWindow: '1 minute',
-      keyGenerator: (request) => request.principal.userId ?? request.principal.sessionId ?? request.ip,
-      allowList: (request) => request.url.startsWith('/api/internal/') || request.url.startsWith('/api/health'),
-      // Shared between API instances when Redis is there; if it fails, requests pass.
-      ...(deps.redis ? { redis: deps.redis, nameSpace: 'shade:rate:' } : {}),
-      skipOnError: true,
-      errorResponseBuilder: (_request, context) =>
-        new ApiError('RATE_LIMITED', { message: `Too many requests. Try again in ${context.after}.` }),
-    });
-  }
+  await app.register(rateLimit, {
+    // Keep the plugin present for route-specific sign-in limits even when the
+    // broad API limit is set to zero.
+    global: config.api.rateLimitPerMinute > 0,
+    hook: 'preHandler',
+    max: Math.max(1, config.api.rateLimitPerMinute),
+    timeWindow: '1 minute',
+    keyGenerator: (request) => request.principal.userId ?? request.principal.sessionId ?? request.ip,
+    allowList: (request) => request.url.startsWith('/api/internal/') || request.url.startsWith('/api/health'),
+    ...(deps.redis ? { redis: deps.redis, nameSpace: 'shade:rate:' } : {}),
+    skipOnError: true,
+    errorResponseBuilder: (_request, context) =>
+      new ApiError('RATE_LIMITED', { message: `Too many requests. Try again in ${context.after}.` }),
+  });
 
   app.setErrorHandler<FastifyError>((error, request, reply) => {
     if (error instanceof ApiError) {

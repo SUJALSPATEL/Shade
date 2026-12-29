@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ApiError } from '@shade/shared';
+import { safeRedirect } from '@/lib/redirect';
 import { auth } from '@/lib/endpoints';
 import { useSession } from '@/lib/hooks/use-session';
 import { Button } from '@/components/ui/button';
@@ -216,10 +217,3 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
  * means the link was tampered with, and falling back to the dashboard is both
  * safe and what the user wanted anyway.
  */
-function safeRedirect(value: string | null): string {
-  if (!value) return '/dashboard';
-  if (!value.startsWith('/')) return '/dashboard';
-  // `//evil.example` is a protocol-relative URL and would leave the origin.
-  if (value.startsWith('//')) return '/dashboard';
-  return value;
-}

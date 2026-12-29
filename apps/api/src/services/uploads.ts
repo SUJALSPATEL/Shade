@@ -1,4 +1,5 @@
 import { sanitizeFilename, storageKeys, type PresignUploadResponse } from '@shade/shared';
+import { createHash } from 'node:crypto';
 import type { Readable } from 'node:stream';
 import { buildLocalUploadUrl, verifyUploadTicketSignature } from '../auth/tokens.js';
 import { config } from '../config/env.js';
@@ -83,20 +84,23 @@ export async function receiveUpload(input: {
  * Checks the stored bytes, whichever way they arrived, and returns their size.
  * The declared type and size are claims by the client; this looks at the file.
  */
-export async function verifyUpload(ticket: UploadTicketRow): Promise<number> {
+export async function verifyUpload(ticket: UploadTicketRow): Promise<{ sizeBytes: number; sha256: string }> {
   const storage = getStorage();
-  const stored = await storage.head(ticket.storage_key);
-  if (!stored) throw errors.validation({ ticketId: 'No completed upload found. Upload the file first.' });
+  let data: Buffer;
+  try {
+    data = await storage.get(ticket.storage_key);
+  } catch {
+    throw errors.validation({ ticketId: 'No completed upload found. Upload the file first.' });
+  }
   const reject = async (error: Error): Promise<never> => {
     await storage.delete(ticket.storage_key).catch(() => undefined);
     throw error;
   };
-  if (stored.sizeBytes === 0) return reject(errors.emptyFile());
-  if (stored.sizeBytes > config.storage.maxUploadBytes) {
-    return reject(errors.fileTooLarge(stored.sizeBytes, config.storage.maxUploadBytes));
+  if (data.length === 0) return reject(errors.emptyFile());
+  if (data.length > config.storage.maxUploadBytes) {
+    return reject(errors.fileTooLarge(data.length, config.storage.maxUploadBytes));
   }
   // Readers accept a few stray bytes before the header, so look near the start.
-  const start = await storage.getStart(ticket.storage_key, 1024);
-  if (!start.includes('%PDF-')) return reject(errors.invalidFileType('unknown content'));
-  return stored.sizeBytes;
+  if (!data.subarray(0, 1024).includes(Buffer.from('%PDF-'))) return reject(errors.invalidFileType('unknown content'));
+  return { sizeBytes: data.length, sha256: createHash('sha256').update(data).digest('hex') };
 }

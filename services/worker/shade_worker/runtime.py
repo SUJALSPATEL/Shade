@@ -213,7 +213,9 @@ def build_runner(settings: Settings, queue: RedisJobQueue | None, stopping: Call
         except JobQueueError as exc:
             logger.error("queue.reject_failed", extra={"reason": str(exc)})
 
-    callbacks = CallbackClient(settings.api_url, settings.worker_token, settings.worker_id)
+    # Each consumer process needs a distinct lease identity. Reusing the
+    # supervisor id let duplicate deliveries claim the same active attempt.
+    callbacks = CallbackClient(settings.api_url, settings.worker_token, f"{settings.worker_id}-{os.getpid()}")
     return JobRunner(settings, create_storage(settings), callbacks, stopping=stopping, reject=reject)
 
 

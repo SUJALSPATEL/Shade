@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import socket
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -21,6 +22,28 @@ def _repo_root() -> Path:
 
 
 _REPO_ROOT = _repo_root()
+
+
+def _load_env_file(path: Path, environment: Any = os.environ) -> None:
+    """Load simple KEY=VALUE entries without replacing real environment values."""
+    if not path.is_file():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        value = line.strip()
+        if not value or value.startswith("#"):
+            continue
+        if value.startswith("export "):
+            value = value[7:].lstrip()
+        key, separator, raw = value.partition("=")
+        if not separator or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key.strip()):
+            continue
+        key = key.strip()
+        raw = raw.strip()
+        if len(raw) >= 2 and raw[0] in "'\"" and raw[-1] == raw[0]:
+            raw = raw[1:-1]
+        else:
+            raw = re.sub(r"\s+#.*$", "", raw).strip()
+        environment.setdefault(key, raw)
 
 
 class ConfigError(ValueError):
@@ -65,6 +88,7 @@ class Settings:
     s3_force_path_style: bool = True
 
     max_pages: int = 1000
+    max_scanned_pages: int = 50
     max_document_bytes: int = 52_428_800
     job_timeout_seconds: int = 900
     shutdown_grace_seconds: float = 8.0
@@ -85,6 +109,8 @@ class Settings:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
+        if env is None:
+            _load_env_file(_REPO_ROOT / ".env")
         source = os.environ if env is None else env
 
         def text(name: str, default: str) -> str:
@@ -132,6 +158,7 @@ class Settings:
             s3_secret_access_key=text("S3_SECRET_ACCESS_KEY", ""),
             s3_force_path_style=flag("S3_FORCE_PATH_STYLE", True),
             max_pages=number("MAX_DOCUMENT_PAGES", 1000),
+            max_scanned_pages=number("MAX_SCANNED_PAGES", 50),
             max_document_bytes=number("MAX_UPLOAD_BYTES", 52_428_800),
             job_timeout_seconds=number("WORKER_JOB_TIMEOUT_SECONDS", 900),
             shutdown_grace_seconds=number("WORKER_SHUTDOWN_GRACE_SECONDS", 8.0, float),

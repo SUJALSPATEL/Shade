@@ -18,6 +18,7 @@ export interface DocumentRow {
   owner_session_id: string | null;
   filename: string;
   storage_key: string;
+  source_sha256: string | null;
   mime_type: string;
   size_bytes: string | number;
   page_count: number | null;
@@ -73,6 +74,7 @@ export async function createDocument(
     projectId: string | null;
     filename: string;
     storageKey: string;
+    sourceSha256: string;
     mimeType: string;
     sizeBytes: number;
     status?: DocumentStatus;
@@ -81,8 +83,8 @@ export async function createDocument(
 ): Promise<DocumentSummary> {
   const result = await db.query<DocumentRow>(
     `INSERT INTO documents
-       (id, project_id, owner_user_id, owner_session_id, filename, storage_key, mime_type, size_bytes, status)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       (id, project_id, owner_user_id, owner_session_id, filename, storage_key, source_sha256, mime_type, size_bytes, status)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      RETURNING *`,
     [
       newId('document'),
@@ -91,6 +93,7 @@ export async function createDocument(
       input.owner.sessionId,
       input.filename,
       input.storageKey,
+      input.sourceSha256,
       input.mimeType,
       input.sizeBytes,
       input.status ?? 'UPLOADED',

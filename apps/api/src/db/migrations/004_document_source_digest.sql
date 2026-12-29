@@ -1,0 +1,2 @@
+ALTER TABLE documents
+  ADD COLUMN IF NOT EXISTS source_sha256 CHAR(64);

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import time
 from collections.abc import Callable
@@ -58,6 +59,8 @@ def parse_document(
         raise DocumentError("SOURCE_EXPIRED", "The uploaded file is no longer available. Upload the document again.") from exc
     if len(data) > settings.max_document_bytes:
         raise DocumentError("FILE_TOO_LARGE", f"This file is larger than the {settings.max_document_bytes // 1_048_576} MB limit.")
+    if source.source_sha256 and hashlib.sha256(data).hexdigest() != source.source_sha256:
+        raise DocumentError("SOURCE_CHANGED", "The uploaded file changed after validation. Upload it again before processing.")
 
     prefix = f"artifacts/{envelope.document_id}/{envelope.job_id}"
     artifacts: list[ArtifactReport] = []
@@ -88,7 +91,8 @@ def parse_document(
             report(stages[phase], STAGE_PERCENT[stages[phase]], None)
 
     parsed = parse_pdf(
-        data, max_pages=settings.max_pages, extract_images=options.extract_images, keep_furniture=options.keep_furniture,
+        data, max_pages=settings.max_pages, max_scanned_pages=settings.max_scanned_pages,
+        extract_images=options.extract_images, keep_furniture=options.keep_furniture,
         previews=settings.page_previews, ocr_enabled=settings.ocr_enabled, progress=progress, sink=keep,
     )
 

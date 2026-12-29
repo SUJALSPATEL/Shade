@@ -2834,6 +2834,8 @@
           "UNSUPPORTED_FORMAT",
           "FILE_TOO_LARGE",
           "PAGE_LIMIT_EXCEEDED",
+          "SCANNED_PAGE_LIMIT_EXCEEDED",
+          "SOURCE_CHANGED",
           "CORRUPT_DOCUMENT",
           "ENCRYPTED_DOCUMENT",
           "NO_TEXT_LAYER",
@@ -3204,7 +3206,7 @@
           "warnings": {
             "type": "array",
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/ParseWarning"
             }
           },
           "metadata": {
@@ -3666,6 +3668,28 @@
           "chunk_ids",
           "markdown_start",
           "markdown_end"
+        ]
+      },
+      "ParseWarning": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "page_number": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "page_number"
         ]
       },
       "ChunksResponse": {

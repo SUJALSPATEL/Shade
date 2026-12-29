@@ -204,6 +204,22 @@ def test_page_limit() -> None:
     assert caught.value.code == "PAGE_LIMIT_EXCEEDED"
 
 
+def test_scanned_page_limit_rejects_before_ocr(monkeypatch: pytest.MonkeyPatch) -> None:
+    image = io.BytesIO()
+    Image.new("RGB", (50, 50), "white").save(image, "PNG")
+
+    def draw(page: canvas.Canvas) -> None:
+        for _ in range(51):
+            page.drawImage(ImageReader(io.BytesIO(image.getvalue())), 0, 0, width=600, height=800)
+            page.showPage()
+
+    monkeypatch.setattr("shade_worker.engine.ocr.recognise", lambda *_: pytest.fail("OCR started before page-limit validation"))
+    with pytest.raises(DocumentError) as caught:
+        parse_pdf(make_pdf(draw, pagesize=(600, 800)), max_scanned_pages=50, previews=False)
+    assert caught.value.code == "SCANNED_PAGE_LIMIT_EXCEEDED"
+    assert "51 scanned pages" in str(caught.value)
+
+
 def test_truncated_file_fails_cleanly_or_recovers() -> None:
     data = corpus.load("contract").pdf
     try:

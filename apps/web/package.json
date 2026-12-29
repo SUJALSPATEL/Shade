@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "next dev --port 3000",
     "build": "next build",
+    "test": "tsx --test src/lib/redirect.test.ts",
     "start": "next start --port 3000",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },

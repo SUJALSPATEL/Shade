@@ -31,6 +31,7 @@ export async function registerJobRoutes(app: FastifyInstance, deps: AppDeps): Pr
       operation: input.operation,
       jobInput: resolveJobInput(input.operation, input),
       dispatcher: deps.dispatcher,
+      clientAddress: request.clientAddress,
     });
     return reply.code(202).send({ job: toJob(job) });
   });
@@ -60,7 +61,7 @@ export async function registerJobRoutes(app: FastifyInstance, deps: AppDeps): Pr
   }));
 
   app.post<JobParams>('/api/jobs/:jobId/retry', async (request, reply) =>
-    reply.code(202).send({ job: toJob(await retryJob(request.params.jobId, ownerOf(request), deps.dispatcher)) }),
+    reply.code(202).send({ job: toJob(await retryJob(request.params.jobId, ownerOf(request), deps.dispatcher, request.clientAddress)) }),
   );
 }
 

@@ -125,7 +125,11 @@ def test_callbacks_carry_the_attempt_and_retry_server_errors() -> None:
     subject, sent = client([503, {"claimed": True, "leaseSeconds": 60}])
     assert subject.start("job_1", 3) == 60 and len(sent) == 2
     assert sent[0].full_url == "http://api.test/api/internal/jobs/job_1/start"
-    assert json.loads(sent[0].data) == {"workerId": "w1", "attempt": 3}
+    first_payload = json.loads(sent[0].data)
+    second_payload = json.loads(sent[1].data)
+    assert first_payload["workerId"].startswith("w1-")
+    assert first_payload == second_payload
+    assert first_payload["attempt"] == 3
 
 
 def test_callbacks_distinguish_lost_leases_from_bad_requests() -> None:

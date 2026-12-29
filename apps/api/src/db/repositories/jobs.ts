@@ -220,9 +220,9 @@ export async function dispatchDueJobs(
   db: Queryable,
 ): Promise<number> {
   const result = await db.query<
-    JobRow & { filename: string; mime_type: string; size_bytes: string; source_key: string | null; parse_key: string | null }
+    JobRow & { filename: string; mime_type: string; size_bytes: string; source_key: string | null; source_sha256: string | null; parse_key: string | null }
   >(
-    `SELECT j.*, d.filename, d.mime_type, d.size_bytes,
+    `SELECT j.*, d.filename, d.mime_type, d.size_bytes, d.source_sha256,
             CASE WHEN d.source_deleted_at IS NULL THEN d.storage_key END AS source_key,
             (SELECT a.storage_key FROM artifacts a
               WHERE a.job_id = d.parse_job_id AND a.type = 'JSON' AND a.label = 'document') AS parse_key
@@ -247,6 +247,7 @@ export async function dispatchDueJobs(
         filename: row.filename,
         mimeType: row.mime_type,
         sizeBytes: Number(row.size_bytes),
+        sourceSha256: row.source_sha256,
         storageKey: row.source_key,
         parseKey: row.parse_key,
       },

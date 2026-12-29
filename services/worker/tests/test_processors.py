@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 
 import pytest
@@ -37,6 +38,15 @@ def test_parse_stores_every_output(stored, settings, storage) -> None:
     assert output.metrics.table_count > 0
     percents = [p for _, p in seen]
     assert percents == sorted(percents) and seen[0][0] == "FETCHING" and seen[-1][0] == "PERSISTING"
+
+
+def test_parse_rejects_source_changed_after_validation(stored, settings, storage) -> None:
+    original = storage.read("raw/a.pdf")
+    storage.write("raw/a.pdf", original + b"changed", "application/pdf")
+    changed = job(document={"sourceSha256": hashlib.sha256(original).hexdigest()})
+    with pytest.raises(DocumentError) as caught:
+        run(changed, settings, storage, quiet)
+    assert caught.value.code == "SOURCE_CHANGED"
 
 
 def test_extract_uses_the_stored_parse_without_the_pdf(stored, settings, storage) -> None:

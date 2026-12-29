@@ -32,7 +32,7 @@ STAGE_PERCENT: Mapping[str, int] = {
 }
 
 JobErrorCode = Literal[
-    "UNSUPPORTED_FORMAT", "FILE_TOO_LARGE", "PAGE_LIMIT_EXCEEDED", "CORRUPT_DOCUMENT",
+    "UNSUPPORTED_FORMAT", "FILE_TOO_LARGE", "PAGE_LIMIT_EXCEEDED", "SCANNED_PAGE_LIMIT_EXCEEDED", "SOURCE_CHANGED", "CORRUPT_DOCUMENT",
     "ENCRYPTED_DOCUMENT", "NO_TEXT_LAYER", "SOURCE_EXPIRED", "PROVIDER_NOT_CONFIGURED",
     "PROVIDER_ERROR", "PROCESSOR_TIMEOUT", "PROCESSOR_ERROR", "WORKER_SHUTDOWN",
     "STORAGE_ERROR", "INTERNAL_ERROR",
@@ -158,6 +158,7 @@ class EnvelopeDocument(CamelModel):
     filename: str
     mime_type: str
     size_bytes: int
+    source_sha256: str | None = None
     #: Null once the source file has been deleted.
     storage_key: str | None = None
     #: The stored parse, when there is one. Extraction reads this, not the PDF.

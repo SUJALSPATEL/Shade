@@ -36,8 +36,8 @@ export async function registerDocumentRoutes(app: FastifyInstance, deps: AppDeps
       owner, ticketId: input.ticketId, projectId: input.projectId ?? null,
     });
     const job =
-      input.operation && jobInput && created
-        ? await createJobForDocument({ documentId, owner, operation: input.operation, jobInput, dispatcher: deps.dispatcher })
+      input.operation && jobInput
+        ? await createJobForDocument({ documentId, owner, operation: input.operation, jobInput, dispatcher: deps.dispatcher, clientAddress: request.clientAddress })
         : null;
     const document = await getDocumentWithJob(documentId, owner);
     const response: CreateDocumentResponse = { document, job: job ? toJob(job) : document.latestJob };

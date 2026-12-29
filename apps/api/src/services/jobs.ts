@@ -49,6 +49,7 @@ import {
   type JobRow,
 } from '../db/repositories/jobs.js';
 import { consumeAnonymousQuota, refundAnonymousQuota } from '../auth/sessions.js';
+import { consumeAnonymousAddressQuota } from '../auth/anonymous-usage.js';
 import { errors } from '../http/errors.js';
 import type { JobDispatcher } from '../queue/dispatcher.js';
 import { getStorage } from '../storage/index.js';
@@ -98,11 +99,16 @@ export async function createJobForDocument(input: {
   operation: Operation;
   jobInput: JobInput;
   dispatcher: JobDispatcher;
+  clientAddress: string;
 }): Promise<JobRow> {
   const { owner, operation, jobInput } = input;
   const { job, parseKey } = await withTransaction(async (tx) => {
     const document = await lockDocument(input.documentId, owner, tx);
     if (!document) throw errors.notFound('Document');
+
+    if (!owner.userId && (operation === 'EXTRACT' || operation === 'CLASSIFY')) {
+      throw errors.unauthenticated('Sign in to use Extract or Classify.');
+    }
 
     // A double click or a client retry gets the job already doing this work.
     const duplicate = await findDuplicateJob({ documentId: document.id, operation, jobInput }, tx);
@@ -114,6 +120,9 @@ export async function createJobForDocument(input: {
     }
     if (!owner.userId && !(await consumeAnonymousQuota(owner.sessionId ?? '', config.auth.anonymousJobQuota, tx))) {
       throw errors.quotaExceeded('You have used your free preview. Create an account to keep processing documents.');
+    }
+    if (!owner.userId && !(await consumeAnonymousAddressQuota(input.clientAddress, config.auth.anonymousDailyJobQuota, tx))) {
+      throw errors.quotaExceeded('The daily free usage limit for this network has been reached. Sign in to continue.');
     }
 
     const created = await insertJob(
@@ -296,6 +305,7 @@ export async function failJob(jobId: string, report: JobFailReport): Promise<voi
 }
 
 const RETRY_BASE_SECONDS = 5;
+const RETRY_MAX_SECONDS = 15 * 60;
 const MAX_ATTEMPTS_WITH_HANDOVERS = 20;
 
 /** Retries with exponential backoff while attempts remain; otherwise the job fails for good. */
@@ -304,7 +314,10 @@ async function settleFailure(job: JobRow, error: JobError, tx: PoolClient): Prom
   // and do not count it. The ceiling stops a job from being passed on for ever.
   const handover = error.code === 'WORKER_SHUTDOWN' && job.max_attempts < MAX_ATTEMPTS_WITH_HANDOVERS;
   if (error.retryable && (handover || job.attempts < job.max_attempts)) {
-    const backoff = RETRY_BASE_SECONDS * 4 ** (job.attempts - 1) * (1 + Math.random() * 0.25);
+    const backoff = Math.min(
+      RETRY_MAX_SECONDS,
+      RETRY_BASE_SECONDS * 4 ** (job.attempts - 1) * (1 + Math.random() * 0.25),
+    );
     await requeueJob(job.id, error, { delaySeconds: handover ? 0 : backoff, extraAttempts: handover ? 1 : 0 }, tx);
     await reflectJobStatus(job.document_id, 'QUEUED', tx);
     return;
@@ -384,14 +397,14 @@ export async function cancelJob(jobId: string, owner: DocumentOwner): Promise<Jo
 }
 
 /** Runs a finished job's work again as a new job, keeping the old one on record. */
-export async function retryJob(jobId: string, owner: DocumentOwner, dispatcher: JobDispatcher): Promise<JobRow> {
+export async function retryJob(jobId: string, owner: DocumentOwner, dispatcher: JobDispatcher, clientAddress: string): Promise<JobRow> {
   const job = await findJobForOwner(jobId, owner);
   if (!job) throw errors.notFound('Job');
   if (job.status !== 'FAILED' && job.status !== 'CANCELLED') {
     throw errors.conflict('Only failed or cancelled jobs can be retried.');
   }
   return createJobForDocument({
-    documentId: job.document_id, owner, operation: job.operation, jobInput: job.input, dispatcher,
+    documentId: job.document_id, owner, operation: job.operation, jobInput: job.input, dispatcher, clientAddress,
   });
 }
 
@@ -418,8 +431,7 @@ export async function recoverExpiredLeases(): Promise<number> {
 
 /** Sends jobs that are due. With an empty queue, also re-sends ones whose delivery was lost. */
 export async function dispatchDue(dispatcher: JobDispatcher): Promise<number> {
-  const includeLost = (await dispatcher.depth()) === 0;
   return withTransaction((tx) =>
-    dispatchDueJobs({ limit: 100, includeLost }, (envelopes) => dispatcher.send(envelopes), tx),
+    dispatchDueJobs({ limit: 100, includeLost: true }, (envelopes) => dispatcher.send(envelopes), tx),
   );
 }

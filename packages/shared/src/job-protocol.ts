@@ -52,6 +52,8 @@ export interface JobEnvelope {
     filename: string;
     mimeType: string;
     sizeBytes: number;
+    /** SHA-256 of the exact source bytes validated when the document was created. */
+    sourceSha256: string | null;
     /** Null once the uploaded file has been deleted. */
     storageKey: string | null;
     /** The stored `document.json`, when the document is already parsed. */
