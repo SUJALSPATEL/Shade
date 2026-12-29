@@ -61,10 +61,12 @@ class FakeModel:
         self.answers = list(answers)
         self.prompts: list[str] = []
         self.schemas: list[dict[str, Any]] = []
+        self.max_outputs: list[int | None] = []
 
-    def complete_json(self, *, system: str, prompt: str, schema: dict[str, Any], schema_name: str) -> Completion:
+    def complete_json(self, *, system: str, prompt: str, schema: dict[str, Any], schema_name: str, max_output_tokens: int | None = None) -> Completion:
         self.prompts.append(prompt)
         self.schemas.append(schema)
+        self.max_outputs.append(max_output_tokens)
         return Completion(self.answers.pop(0), "fake-1", 100, 20)
 
 

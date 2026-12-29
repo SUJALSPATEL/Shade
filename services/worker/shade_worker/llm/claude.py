@@ -14,8 +14,6 @@ from . import Completion, ProviderError
 logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "claude-opus-5-6"
-#: Room for the answer and for thinking, which counts towards the same limit.
-MAX_TOKENS = 64_000
 _FALLBACK_BETA = "server-side-fallback-2026-07-01"
 #: Models that accept the server-side ``fallbacks`` parameter.
 _FALLBACK_MODELS = (
@@ -31,29 +29,33 @@ class ClaudeProvider:
         self.model = settings.llm_model or DEFAULT_MODEL
         # A gateway at a custom address may not know the beta parameter.
         self._fallback = self.model in _FALLBACK_MODELS and not settings.llm_base_url
+        #: A decline is billed apart from the answer of the model that takes over.
+        self.fallback_attempts = int(self._fallback)
         # Without an explicit key the SDK resolves its own (environment or profile).
         self._client = client or anthropic.Anthropic(
             api_key=settings.llm_api_key or None, base_url=settings.llm_base_url or None,
             timeout=settings.llm_timeout_seconds, max_retries=settings.llm_max_retries,
         )
 
-    def complete_json(self, *, system: str, prompt: str, schema: dict[str, Any], schema_name: str) -> Completion:
+    def complete_json(
+        self, *, system: str, prompt: str, schema: dict[str, Any], schema_name: str,
+        max_output_tokens: int | None = None,
+    ) -> Completion:
         request: dict[str, Any] = {
-            "model": self.model, "max_tokens": MAX_TOKENS, "system": system,
+            "model": self.model, "system": system,
+            "max_tokens": max_output_tokens or 4_096,  # thinking counts towards this too
             "messages": [{"role": "user", "content": prompt}],
             "output_config": {"format": {"type": "json_schema", "schema": schema}},
         }
         if self._fallback:
             # A safety refusal is retried on the model Anthropic recommends.
             request |= {"fallbacks": "default", "betas": [_FALLBACK_BETA]}
-        spent_in = spent_out = 0
-        for last in (False, True):
-            message = self._send(request)
-            spent_in += message.usage.input_tokens + (message.usage.cache_read_input_tokens or 0) + (message.usage.cache_creation_input_tokens or 0)
-            spent_out += message.usage.output_tokens
-            if message.stop_reason != "schema_enforcement_failed" or last:
-                break
-            logger.info("llm.schema_retry model=%s", message.model)  # resending can succeed
+        message, resent = self._send(request)
+        spent_in = message.usage.input_tokens + (message.usage.cache_read_input_tokens or 0) + (message.usage.cache_creation_input_tokens or 0)
+        spent_out = message.usage.output_tokens
+        # Those totals leave out a model that declined, and the one that took over
+        # has its own prices, so neither case can be costed from them.
+        fell_back = any(entry.type == "fallback_message" for entry in message.usage.iterations or [])
 
         if message.stop_reason == "refusal":
             raise ProviderError("The model declined to process this document.")
@@ -66,12 +68,14 @@ class ClaudeProvider:
             data = json.loads(text)
         except ValueError as exc:
             raise ProviderError("The model returned unreadable JSON.", retryable=True) from exc
-        return Completion(data, message.model, spent_in, spent_out)
+        return Completion(data, message.model, spent_in, spent_out, usage_reliable=not (resent or fell_back))
 
-    def _send(self, request: dict[str, Any]) -> Any:
+    def _send(self, request: dict[str, Any]) -> tuple[Any, bool]:
+        """The finished message, and whether the SDK had to send it more than once."""
         try:
             with self._client.beta.messages.stream(**request) as stream:
-                return stream.get_final_message()
+                resent = stream.response.request.headers.get("x-stainless-retry-count") != "0"
+                return stream.get_final_message(), resent
         except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as exc:
             raise ProviderError("The model provider rejected this worker's credentials.", code="PROVIDER_NOT_CONFIGURED") from exc
         except anthropic.NotFoundError as exc:

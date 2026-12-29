@@ -41,6 +41,8 @@ class ParseWarning(IRModel):
     code: str
     message: str
     page_number: int | None = None
+    source_text: str | None = None
+    source_bounds: tuple[float, float, float, float] | None = None
 
 
 class BoundingBox(IRModel):

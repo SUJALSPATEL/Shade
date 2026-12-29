@@ -7,7 +7,8 @@ from shade_worker.engine.pipeline import parse_pdf
 from shade_worker.extraction.grounding import DocumentIndex, supports
 from shade_worker.extraction.schema import answer_schema
 from shade_worker.extraction.service import coerce, extract
-from shade_worker.ir import BoundingBox, DocumentChunk, FormFieldData, TableCell, TableData, TextLine
+from shade_worker.ir import BoundingBox, DocumentChunk, FormFieldData, ParseWarning, TableCell, TableData, TextLine
+from shade_worker.llm import ProviderError
 from shade_worker.models import SchemaField
 
 BOX = BoundingBox(x=0.1, y=0.1, width=0.5, height=0.1)
@@ -41,6 +42,7 @@ def test_values_carry_their_source() -> None:
     assert issued.status == "verified"
     assert days.status == "inferred"
     assert result.usage.input_tokens == 100
+    assert result.usage.reserved_tokens > result.usage.input_tokens
 
 
 def test_headers_and_footers_are_labelled_model_context() -> None:
@@ -59,6 +61,32 @@ def test_form_value_is_grounded_against_the_exact_model_text() -> None:
     }))
     assert result.fields[0].status == "verified"
     assert result.data == {"name": "John"}
+
+
+def test_suspicious_page_content_is_in_prompt_and_never_marked_verified() -> None:
+    model = FakeModel({"total": [said(1250.5, "p2_b001", "Total due: $1,250.50")]})
+    result = extract(
+        CHUNKS, [SchemaField(name="total", type="number")], "Invoice", model,
+        source_warnings=[ParseWarning(code="OFF_PAGE_TEXT", message="Review page 2.", page_number=2)],
+    )
+    assert result.fields[0].status == "inferred"
+    assert any("page(s) 2" in warning for warning in result.warnings)
+    assert "PDF visibility warning" in model.prompts[0]
+
+
+def test_token_budget_rejects_before_call_and_reserves_output_tokens() -> None:
+    model = FakeModel({"total": []})
+    with pytest.raises(ProviderError) as caught:
+        extract(CHUNKS, [SchemaField(name="total", type="number")], "Invoice", model, max_tokens_per_job=10)
+    assert caught.value.code == "MODEL_TOKEN_LIMIT"
+    assert model.prompts == []
+
+    allowed = FakeModel({"total": []})
+    extract(
+        CHUNKS[:1], [SchemaField(name="total", type="number")], "Invoice", allowed,
+        max_tokens_per_job=10_000, max_output_tokens=321,
+    )
+    assert allowed.max_outputs == [321]
 
 
 def test_legitimate_equal_values_at_distinct_positions_are_preserved() -> None:
@@ -185,3 +213,16 @@ def test_grounding_against_a_really_parsed_table() -> None:
     cell = next(c for c in reversed(table.table.cells) if len(c.text) > 2)
     evidence = DocumentIndex(parsed.chunks).locate(table.chunk_id, cell.text)
     assert evidence.bounding_box.height < table.bounding_box.height
+
+
+def test_hidden_text_only_casts_doubt_on_values_it_contains() -> None:
+    chunks = [block("p1_b001", "Supplier: Northwind Traders"), block("p1_b002", "Total 999.00")]
+    result = extract(
+        chunks, [SchemaField(name="supplier", type="string"), SchemaField(name="total", type="number")], "Invoice",
+        FakeModel({
+            "supplier": [said("Northwind Traders", "p1_b001", "Supplier: Northwind Traders")],
+            "total": [said(999, "p1_b002", "Total 999.00")],
+        }),
+        source_warnings=[ParseWarning(code="INVISIBLE_TEXT", message="m", page_number=1, source_text="999.00")],
+    )
+    assert [f.status for f in result.fields] == ["verified", "inferred"]

@@ -30,7 +30,7 @@ const job = {
 };
 
 test('Cloud Run dispatcher uses service identity and passes the durable job ID as container args', async () => {
-  const { fetcher, calls } = fakeFetch((url, init) => identity(url) ?? Response.json({ name: 'execution-1' }, { status: 200 }));
+  const { fetcher, calls } = fakeFetch((url) => identity(url) ?? Response.json({ name: 'execution-1' }, { status: 200 }));
   const dispatcher = new CloudRunJobDispatcher({ ...options, fetcher });
   await dispatcher.send([job]);
 

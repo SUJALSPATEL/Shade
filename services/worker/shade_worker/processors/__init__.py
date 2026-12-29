@@ -63,19 +63,25 @@ def run(
     if model is not None:
         report("EXTRACTING", 50, None)
         try:
-            artifact, usage = _with_model(envelope, result, model, storage, report)
-        except ProviderError:
+            artifact, usage = _with_model(envelope, result, model, storage, report, settings)
+        except ProviderError as error:
             # Parsing is already durable work. Register those artifacts and an
             # explicit unavailable model result instead of losing the parse or
             # automatically repeating a potentially paid call on job retry.
-            artifact = _model_unavailable(envelope, storage)
+            artifact = _model_unavailable(envelope, storage, error)
             artifacts.append(artifact)
+            # A worker-side preflight rejection is known to have made no paid
+            # provider call; report zero so the API can release that reserve.
+            if error.code == "MODEL_TOKEN_LIMIT":
+                metrics.input_tokens = metrics.output_tokens = 0
             return ProcessingOutput(
                 artifacts=artifacts, document=summary, metrics=metrics,
                 metadata=JobMetadata(engine=ENGINE_NAME, version=ENGINE_VERSION, duration_ms=int((time.monotonic() - started) * 1000)),
             )
         artifacts.append(artifact)
-        metrics.input_tokens, metrics.output_tokens = usage.input_tokens, usage.output_tokens
+        metrics.input_tokens, metrics.output_tokens = (
+            (usage.input_tokens, usage.output_tokens) if usage.usage_reliable else (None, None)
+        )
         engine, version = usage.provider, usage.model
     return ProcessingOutput(
         artifacts=artifacts, document=summary, metrics=metrics,
@@ -83,8 +89,10 @@ def run(
     )
 
 
-def _model_unavailable(envelope: JobEnvelope, storage: Storage) -> ArtifactReport:
-    warning = "The model step did not complete. Parsing results were saved; retry model processing later."
+def _model_unavailable(envelope: JobEnvelope, storage: Storage, error: ProviderError) -> ArtifactReport:
+    # Trying again cannot help a document that is over the limit.
+    advice = str(error) if error.code == "MODEL_TOKEN_LIMIT" else "Retry model processing later."
+    warning = f"The model step did not complete. Parsing results were saved. {advice}"
     prefix = f"artifacts/{envelope.document_id}/{envelope.job_id}"
     if isinstance(envelope.input, ExtractJobInput):
         body = {
@@ -106,14 +114,20 @@ def _model_unavailable(envelope: JobEnvelope, storage: Storage) -> ArtifactRepor
     return ArtifactReport(type="JSON", storage_key=written.storage_key, mime_type=MIME_JSON, size_bytes=written.size_bytes, label=label)
 
 
-def _with_model(envelope: JobEnvelope, result: ParseResult, model: LLMProvider, storage: Storage, report: Report):
+def _with_model(
+    envelope: JobEnvelope, result: ParseResult, model: LLMProvider, storage: Storage, report: Report, settings: Settings,
+):
     def advance(done: int, total: int) -> None:
         report("EXTRACTING", 50 + int(38 * done / total), f"Read part {done} of {total}" if total > 1 else None)
 
     job = envelope.input
     prefix = f"artifacts/{envelope.document_id}/{envelope.job_id}"
     if isinstance(job, ExtractJobInput):
-        found = extract(result.chunks, job.fields, job.schema_name, model, progress=advance)
+        found = extract(
+            result.chunks, job.fields, job.schema_name, model, progress=advance, source_warnings=result.warnings,
+            max_tokens_per_job=settings.llm_max_tokens_per_job, max_output_tokens=settings.llm_max_output_tokens,
+            provider_attempts=settings.llm_max_retries + 1,
+        )
         body, name, label = to_wire(found), "extraction.json", "extraction"
     else:
         assert isinstance(job, ClassifyJobInput)
@@ -122,7 +136,11 @@ def _with_model(envelope: JobEnvelope, result: ParseResult, model: LLMProvider, 
             name="class", type="enum", options=[c.name for c in job.classes],
             description=f"The one class that best describes the whole document. Quote the passage that shows it. Leave empty if none fits. Classes: {choices}",
         )
-        found = extract(result.chunks, [question], "classification", model, progress=advance)
+        found = extract(
+            result.chunks, [question], "classification", model, progress=advance, source_warnings=result.warnings,
+            max_tokens_per_job=settings.llm_max_tokens_per_job, max_output_tokens=settings.llm_max_output_tokens,
+            provider_attempts=settings.llm_max_retries + 1,
+        )
         decision = found.fields[0]
         body = {
             "schemaVersion": 1, "label": found.data["class"], "status": decision.status,

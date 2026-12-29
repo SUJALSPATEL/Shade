@@ -98,7 +98,17 @@ const schema = z.object({
   WORKER_PYTHON: z.string().default(''),
   LLM_PROVIDER: z.enum(['', 'anthropic', 'openai-compatible']).default(''),
   LLM_API_KEY: z.string().default(''),
+  MODEL_MAX_TOKENS_PER_JOB: z.coerce.number().int().min(1).max(10_000_000).default(100_000),
+  MODEL_INPUT_USD_PER_MILLION_TOKENS: z.string().regex(/^(?:0|[1-9]\d{0,10})(?:\.\d{1,6})?$/).default('0'),
+  MODEL_OUTPUT_USD_PER_MILLION_TOKENS: z.string().regex(/^(?:0|[1-9]\d{0,10})(?:\.\d{1,6})?$/).default('0'),
+  MODEL_GLOBAL_DAILY_LIMIT_USD: z.string().regex(/^(?:0|[1-9]\d{0,10})(?:\.\d{1,6})?$/).default('0'),
+  MODEL_ACCOUNT_DAILY_LIMIT_USD: z.string().regex(/^(?:0|[1-9]\d{0,10})(?:\.\d{1,6})?$/).default('0'),
 });
+
+function usdToMicros(amount: string): bigint {
+  const [whole, fraction = ''] = amount.split('.');
+  return BigInt(whole!) * 1_000_000n + BigInt((fraction + '000000').slice(0, 6));
+}
 
 function parseConfig() {
   const result = schema.safeParse(process.env);
@@ -114,6 +124,11 @@ function parseConfig() {
 }
 
 const raw = parseConfig();
+const modelInputRate = usdToMicros(raw.MODEL_INPUT_USD_PER_MILLION_TOKENS);
+const modelOutputRate = usdToMicros(raw.MODEL_OUTPUT_USD_PER_MILLION_TOKENS);
+const modelGlobalLimit = usdToMicros(raw.MODEL_GLOBAL_DAILY_LIMIT_USD);
+const modelAccountLimit = usdToMicros(raw.MODEL_ACCOUNT_DAILY_LIMIT_USD);
+const modelProviderAvailable = Boolean(raw.LLM_PROVIDER && raw.LLM_API_KEY);
 
 const isProduction = raw.NODE_ENV === 'production';
 
@@ -158,7 +173,15 @@ export const config = {
     cookieName: 'shade_session',
     cookieSameSite: raw.COOKIE_SAMESITE,
   },
-  model: { operationsAvailable: Boolean(raw.LLM_PROVIDER && raw.LLM_API_KEY) },
+  model: {
+    operationsAvailable: modelProviderAvailable && (modelInputRate > 0n || modelOutputRate > 0n)
+      && modelGlobalLimit > 0n && modelAccountLimit > 0n,
+    maxTokensPerJob: raw.MODEL_MAX_TOKENS_PER_JOB,
+    inputMicrosPerMillionTokens: modelInputRate,
+    outputMicrosPerMillionTokens: modelOutputRate,
+    globalDailyLimitMicros: modelGlobalLimit,
+    accountDailyLimitMicros: modelAccountLimit,
+  },
 
   database: {
     url: raw.DATABASE_URL,

@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Literal
 
-from ..ir import BoundingBox, DocumentChunk
-from ..llm import LLMProvider
+from ..ir import BoundingBox, DocumentChunk, ParseWarning
+from ..llm import LLMProvider, ProviderError
 from ..models import CamelModel, SchemaField
 from .grounding import DocumentIndex, Evidence, source_text, supports
 from .schema import answer_schema
@@ -62,8 +63,10 @@ class Usage(CamelModel):
     provider: str
     model: str
     requests: int = 0
-    input_tokens: int = 0
-    output_tokens: int = 0
+    input_tokens: int | None = 0
+    output_tokens: int | None = 0
+    reserved_tokens: int = 0
+    usage_reliable: bool = True
 
 
 class ExtractionResult(CamelModel):
@@ -85,10 +88,20 @@ class _Run:
 def extract(
     chunks: list[DocumentChunk], fields: list[SchemaField], schema_name: str, provider: LLMProvider,
     *, progress: Callable[[int, int], None] = lambda done, total: None, window_chars: int = WINDOW_CHARS,
+    source_warnings: list[ParseWarning] | None = None,
+    max_tokens_per_job: int = 100_000, max_output_tokens: int = 4_096, provider_attempts: int = 1,
 ) -> ExtractionResult:
     readable = [c for c in chunks if c.type != "page_number"]
     windows = list(_windows(readable, window_chars))
     warnings: list[str] = []
+    suspicious = [
+        warning for warning in (source_warnings or [])
+        if warning.page_number is not None and warning.code in {"OFF_PAGE_TEXT", "INVISIBLE_TEXT", "LOW_CONTRAST_TEXT"}
+    ]
+    suspicious_pages = {warning.page_number for warning in suspicious}
+    if suspicious_pages:
+        pages = ", ".join(str(page) for page in sorted(suspicious_pages))
+        warnings.append(f"PDF visibility or geometry warnings affect page(s) {pages}; values matching the affected text are marked inferred and require review.")
     if len(windows) > MAX_WINDOWS:
         last = windows[MAX_WINDOWS - 1][1]
         warnings.append(f"Only pages 1 to {last} were read; the document exceeds the extraction limit.")
@@ -97,22 +110,43 @@ def extract(
     schema = answer_schema(fields)
     usage = Usage(provider=provider.name, model="")
     answer: dict[str, Any] = {}
+    prompts: list[str] = []
     for number, (text, _) in enumerate(windows):
         part = f"\nThis is part {number + 1} of {len(windows)} of the document." if len(windows) > 1 else ""
         # The closing tag is defused so document text cannot end its own quarantine.
         safe = re.sub(r"<(/?)document", r"&lt;\1document", text, flags=re.I)
+        caution = (
+            f"\nPDF visibility warning: pages {', '.join(map(str, sorted(suspicious_pages)))} contain text with suspicious visibility or geometry. "
+            "Prefer values a reader of the page could see."
+            if suspicious_pages else ""
+        )
+        prompts.append(f"<document>\n{safe}\n</document>\n{part}{caution}\nExtract the fields of the schema \"{schema_name}\".")
+
+    schema_bytes = len(json.dumps(schema, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    reserved_tokens = estimate_token_reservation(
+        SYSTEM, prompts, schema_bytes, max_output_tokens, provider_attempts + getattr(provider, "fallback_attempts", 0),
+    )
+    if reserved_tokens > max_tokens_per_job:
+        raise ProviderError(
+            f"This extraction is estimated to require {reserved_tokens} tokens including output allowance; the per-job limit is {max_tokens_per_job}.",
+            code="MODEL_TOKEN_LIMIT",
+        )
+    usage.reserved_tokens = reserved_tokens
+
+    for number, prompt in enumerate(prompts):
         completion = provider.complete_json(
             system=SYSTEM, schema=schema, schema_name=re.sub(r"\W+", "_", schema_name)[:60] or "extraction",
-            prompt=f"<document>\n{safe}\n</document>\n{part}\nExtract the fields of the schema \"{schema_name}\".",
+            prompt=prompt, max_output_tokens=max_output_tokens,
         )
         usage.model = completion.model
         usage.requests += 1
-        usage.input_tokens += completion.input_tokens
-        usage.output_tokens += completion.output_tokens
+        usage.usage_reliable = usage.usage_reliable and completion.usage_reliable
+        usage.input_tokens = None if completion.input_tokens is None or usage.input_tokens is None else usage.input_tokens + completion.input_tokens
+        usage.output_tokens = None if completion.output_tokens is None or usage.output_tokens is None else usage.output_tokens + completion.output_tokens
         answer = _merge(answer, completion.data, fields, deduplicate_overlaps=number > 0)
         progress(number + 1, len(windows))
 
-    run = _Run(DocumentIndex(readable))
+    run = _Run(DocumentIndex(readable, suspicious))
     data = _resolve_object(answer, fields, "", run)
     withheld = sum(f.status == "unverified" for f in run.fields)
     if withheld:
@@ -121,6 +155,14 @@ def extract(
     if absent:
         warnings.append(f"Required fields without a value: {', '.join(absent[:20])}.")
     return ExtractionResult(schema_name=schema_name, data=data, fields=run.fields, warnings=warnings, usage=usage)
+
+
+def estimate_token_reservation(system: str, prompts: list[str], schema_bytes: int, max_output_tokens: int, provider_attempts: int) -> int:
+    """Conservative UTF-8 byte upper bound, including bounded provider retries."""
+    return sum(
+        len(system.encode("utf-8")) + len(prompt.encode("utf-8")) + schema_bytes + max_output_tokens
+        for prompt in prompts
+    ) * max(1, provider_attempts)
 
 
 def _windows(chunks: list[DocumentChunk], limit: int) -> Iterator[tuple[str, int]]:
@@ -239,7 +281,10 @@ def _judge(candidate: dict[str, Any], kind: str, spec: SchemaField, index: Docum
         return ExtractedField(path="", type=kind, status="missing", required=bool(spec.required))
     quote = str(candidate.get("quote") or "")
     evidence: Evidence | None = index.locate(str(candidate.get("block") or ""), quote)
-    status: Status = "unverified" if evidence is None else ("verified" if supports(value, kind, quote) else "inferred")
+    status: Status = "unverified" if evidence is None else (
+        "inferred" if index.is_suspicious(evidence)
+        else ("verified" if supports(value, kind, quote) else "inferred")
+    )
     return ExtractedField(
         path="", type=kind, status=status, value=value, required=bool(spec.required),
         evidence=evidence and EvidenceModel(

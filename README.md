@@ -47,7 +47,7 @@ npm run dev:worker                   # with the virtual environment active
 
 ### Turn on Extract and Classify
 
-Set a provider in `.env` and restart the worker. Until then both operations fail with a message that says so.
+Set a provider, its input and output prices, and both daily spending limits in `.env` (the `LLM_` and `MODEL_` settings), then restart the API and the worker. Until then both operations are refused with a message that says so. A free local model still needs a nominal price above zero.
 
 ```sh
 # with LLM_PROVIDER=anthropic in .env

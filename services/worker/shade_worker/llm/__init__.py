@@ -24,14 +24,19 @@ class Completion:
     data: dict[str, Any]
     #: The model that answered, which a fallback can make differ from the one asked.
     model: str
-    input_tokens: int
-    output_tokens: int
+    input_tokens: int | None
+    output_tokens: int | None
+    #: False when provider-internal retries may have incurred unreported usage.
+    usage_reliable: bool = True
 
 
 class LLMProvider(Protocol):
     name: str
 
-    def complete_json(self, *, system: str, prompt: str, schema: dict[str, Any], schema_name: str) -> Completion:
+    def complete_json(
+        self, *, system: str, prompt: str, schema: dict[str, Any], schema_name: str,
+        max_output_tokens: int | None = None,
+    ) -> Completion:
         """Answer with JSON that follows ``schema``, or raise ``ProviderError``."""
         ...
 

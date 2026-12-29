@@ -12,6 +12,9 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
+from pdfminer.pdfinterp import PDFPageInterpreter
+from pdfplumber.page import PDFPageAggregatorWithMarkedContent
+
 from ..ir import DocumentChunk, PageInfo, ParseWarning, Section
 from . import layout, native, ocr
 from .geometry import PageContent, union
@@ -195,10 +198,13 @@ def _read_pages(data: bytes, pdfium_document: Any, warnings: list[ParseWarning],
 
 
 def _read_page(number: int, page: Any, pdfium_page: Any, ocr_enabled: bool) -> PageContent:
+    _record_text_modes(page)
+    suspicious = _text_visibility_warnings(page, number)
+    page.__dict__.pop("_shade_text_modes", None)  # the glyphs need not outlive the check
     # pdfplumber defaults to the MediaBox. Crop before reading glyphs so text
     # outside the visible page cannot enter outputs or evidence coordinates.
     if getattr(page, "cropbox", None) is not None:
-        page = page.crop(page.cropbox, strict=False)
+        page = page.crop(_visible_box(page), strict=False)
     x0, top, x1, bottom = page.bbox
     origin, width, height = (x0, top), x1 - x0, bottom - top
     glyphs = "".join(c["text"] for c in page.chars)
@@ -224,9 +230,9 @@ def _read_page(number: int, page: Any, pdfium_page: Any, ocr_enabled: bool) -> P
             line for line in recognized
             if not any(line.box.overlap_area(word.box) >= 0.5 * min(line.box.area, word.box.area) for word in digital)
         ] + digital
-        warning = [] if ocr_enabled else [
+        warning = suspicious + ([] if ocr_enabled else [
             ParseWarning(code="OCR_DISABLED_SCANNED_PAGE", message=f"Page {number} contains scanned content that was skipped because OCR is disabled.", page_number=number)
-        ]
+        ])
         return PageContent(number, width, height, "scanned", segments, form_fields=form_fields, warnings=warning)
     words = native.extract_words(page, origin)
     tables = native.extract_ruled_tables(page, words, origin) if page.rects or page.lines or page.curves else []
@@ -246,7 +252,123 @@ def _read_page(number: int, page: Any, pdfium_page: Any, ocr_enabled: bool) -> P
     segments = native.words_to_segments([w for w in outside if id(w) not in chosen])
     segments += native.words_to_segments(framed, gap_em=0.6) if framed else []
     kind = "digital" if words or tables or figures or form_fields or vertical else "empty"
-    return PageContent(number, width, height, kind, segments, tables, figures, form_fields, links, vertical, rules)
+    return PageContent(number, width, height, kind, segments, tables, figures, form_fields, links, vertical, rules, suspicious)
+
+
+def _text_visibility_warnings(page: Any, number: int) -> list[ParseWarning]:
+    """Flag text a reader of the page would not see. Nothing is removed here.
+
+    Each warning carries only the affected text, so one stray white character
+    does not cast doubt on the rest of its page.
+    """
+    x0, top, x1, bottom = _visible_box(page)
+    chars = list(enumerate(page.chars))
+    outside = [
+        (at, char) for at, char in chars
+        if char["x0"] < x0 - 1 or char["x1"] > x1 + 1 or char["top"] < top - 1 or char["bottom"] > bottom + 1
+    ]
+    hidden = _invisible_glyphs(page)
+    invisible = list(enumerate(hidden)) + [(at, char) for at, char in chars if char.get("render_mode") == 3]
+    positions = {_glyph_key(char) for _, char in invisible}
+    pale = [
+        (at, char) for at, char in chars
+        if _is_near_white(char) and _glyph_key(char) not in positions and not _on_dark_fill(page, char)
+    ]
+    found = (
+        ("OFF_PAGE_TEXT", outside, "text characters outside the visible page; they are left out of the output."),
+        ("INVISIBLE_TEXT", invisible, "characters drawn with invisible PDF text rendering; review values taken from them."),
+        ("LOW_CONTRAST_TEXT", pale, "near-white characters with no dark fill behind them; review values taken from them."),
+    )
+    warnings: list[ParseWarning] = []
+    for code, glyphs, message in found:
+        inked = [char for _, char in glyphs if char.get("text", "").strip()]
+        if inked:
+            warnings.append(ParseWarning(
+                code=code, message=f"Page {number} contains {len(inked)} {message}", page_number=number,
+                source_text=_runs(glyphs),
+                source_bounds=(
+                    min(c["x0"] for c in inked), min(c["top"] for c in inked),
+                    max(c["x1"] for c in inked), max(c["bottom"] for c in inked),
+                ),
+            ))
+    return warnings
+
+
+def _visible_box(page: Any) -> tuple[float, float, float, float]:
+    """The CropBox clipped to the MediaBox, which is what viewers show."""
+    media, crop = page.bbox, getattr(page, "cropbox", None) or page.bbox
+    box = max(media[0], crop[0]), max(media[1], crop[1]), min(media[2], crop[2]), min(media[3], crop[3])
+    return box if box[0] < box[2] and box[1] < box[3] else tuple(media)
+
+
+def _runs(glyphs: list[tuple[int, Any]]) -> str:
+    """Affected text in drawing order, one line per unbroken run."""
+    text, previous = "", None
+    for at, char in glyphs:
+        text += ("\n" if previous is not None and at != previous + 1 else "") + char.get("text", "")
+        previous = at
+    return text.strip()
+
+
+def _glyph_key(char: Any) -> tuple[str, float, float]:
+    return char.get("text", ""), round(char["x0"], 2), round(char["top"], 2)
+
+
+def _is_near_white(item: Any) -> bool:
+    color, space = item.get("non_stroking_color"), str(item.get("ncs") or "")
+    # One component of these is an amount of ink or an index, not lightness.
+    if any(name in space for name in ("Separation", "DeviceN", "Indexed", "Pattern", "Lab")):
+        return False
+    if not isinstance(color, (tuple, list)) or not all(isinstance(value, (int, float)) for value in color):
+        return False
+    if len(color) == 4:  # CMYK: no ink is white
+        return all(value <= 0.02 for value in color)
+    return len(color) in (1, 3) and all(value >= 0.98 for value in color)
+
+
+def _on_dark_fill(page: Any, char: Any) -> bool:
+    """Whether the topmost filled shape behind ``char`` is something white shows on."""
+    x, y = (char["x0"] + char["x1"]) / 2, (char["top"] + char["bottom"]) / 2
+    shapes = [*getattr(page, "rects", []), *getattr(page, "curves", [])]
+    behind = [s for s in shapes if s.get("fill") and s["x0"] <= x <= s["x1"] and s["top"] <= y <= s["bottom"]]
+    return bool(behind) and not _is_near_white(behind[-1])
+
+
+class _TextModeDevice(PDFPageAggregatorWithMarkedContent):
+    """pdfplumber's own device, also noting which glyphs use render mode 3."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.hidden: list[Any] = []
+        self._hiding = False
+
+    def render_string(self, textstate: Any, *args: Any) -> None:
+        self._hiding = textstate.render == 3
+        super().render_string(textstate, *args)
+
+    def render_char(self, *args: Any, **kwargs: Any) -> float:
+        advance = super().render_char(*args, **kwargs)
+        if self._hiding and self.cur_item._objs:
+            self.hidden.append(self.cur_item._objs[-1])
+        return advance
+
+
+def _invisible_glyphs(page: Any) -> list[Any]:
+    """Glyphs drawn invisibly, inside form XObjects and saved states included."""
+    device = getattr(page, "_shade_text_modes", None)
+    return [page.process_object(glyph) for glyph in device.hidden] if device else []
+
+
+def _record_text_modes(page: Any) -> None:
+    """Lay the page out once, as ``Page.layout`` would, keeping render modes."""
+    if hasattr(page, "_layout") or not hasattr(page, "page_obj"):
+        return
+    device = _TextModeDevice(page.pdf.rsrcmgr, pageno=page.page_number, laparams=page.pdf.laparams)
+    try:
+        PDFPageInterpreter(page.pdf.rsrcmgr, device).process_page(page.page_obj)
+    except Exception:  # noqa: BLE001 - pdfplumber lays the page out itself and reports the damage its own way
+        return
+    page._layout, page._shade_text_modes = device.get_result(), device
 
 
 def _count_scanned_pages(data: bytes) -> int:

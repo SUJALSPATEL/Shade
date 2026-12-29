@@ -53,10 +53,11 @@ def test_claude_request_and_reply() -> None:
     assert "server-side-fallback" in seen[0]["beta"]
 
 
-def test_claude_resends_once_when_the_schema_was_not_met() -> None:
-    provider, seen = claude(Settings(), lambda n: stream("{", "schema_enforcement_failed") if n == 1 else stream("{}"))
-    answer = provider.complete_json(**ASK)
-    assert answer.data == {} and len(seen) == 2 and answer.input_tokens == 14
+def test_claude_does_not_resend_when_the_schema_was_not_met() -> None:
+    provider, seen = claude(Settings(), lambda n: stream("{", "schema_enforcement_failed"))
+    with pytest.raises(ProviderError):
+        provider.complete_json(**ASK)
+    assert len(seen) == 1
 
 
 @pytest.mark.parametrize("stop", ["refusal", "max_tokens", "schema_enforcement_failed"])
@@ -109,6 +110,12 @@ def test_openai_compatible_retries_then_succeeds() -> None:
     assert (answer.data, answer.input_tokens, len(calls)) == ({"a": 2}, 3, 2)
 
 
+def test_openai_compatible_marks_missing_usage_unknown() -> None:
+    reply = json.dumps({"model": "local", "choices": [{"finish_reason": "stop", "message": {"content": '{"a": 2}'}}]}).encode()
+    answer = OpenAICompatibleProvider(LOCAL, opener=lambda request, timeout: io.BytesIO(reply)).complete_json(**ASK)
+    assert answer.input_tokens is None and answer.output_tokens is None
+
+
 def test_openai_compatible_reports_bad_credentials() -> None:
     def opener(request, timeout):
         raise urllib.error.HTTPError(request.full_url, 401, "no", {}, io.BytesIO())
@@ -118,3 +125,29 @@ def test_openai_compatible_reports_bad_credentials() -> None:
     assert caught.value.code == "PROVIDER_NOT_CONFIGURED"
 
 
+
+
+def test_claude_usage_is_exact_after_one_attempt_and_unknown_after_a_resend() -> None:
+    for failures, reliable in ((0, True), (1, False)):
+        waiting = iter([529] * failures)
+
+        def handler(request: httpx2.Request, waiting=waiting) -> httpx2.Response:
+            return stream("{}") if next(waiting, None) is None else httpx2.Response(529, json={"type": "error", "error": {"type": "overloaded_error", "message": "busy"}}, headers={"retry-after-ms": "1"})
+
+        client = anthropic.Anthropic(api_key="test", max_retries=2, http_client=httpx2.Client(transport=httpx2.MockTransport(handler)))
+        assert ClaudeProvider(Settings(), client).complete_json(**ASK).usage_reliable is reliable
+
+
+def test_claude_usage_is_unknown_after_a_fallback_and_the_extra_attempt_is_reserved() -> None:
+    def reply(_: int) -> httpx2.Response:
+        plain = stream("{}").text
+        spent = {"output_tokens": 5, "iterations": [
+            {"type": kind, "model": model, "input_tokens": 7, "output_tokens": 5, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+            for kind, model in (("message", "claude-opus-5-6"), ("fallback_message", "claude-opus-4-8"))
+        ]}
+        assert '"usage": {"output_tokens": 5}' in plain
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, text=plain.replace('"usage": {"output_tokens": 5}', f'"usage": {json.dumps(spent)}'))
+
+    provider, _ = claude(Settings(), reply)
+    assert provider.fallback_attempts == 1
+    assert provider.complete_json(**ASK).usage_reliable is False

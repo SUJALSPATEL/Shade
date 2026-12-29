@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 
+import pypdfium2 as pdfium
 import pytest
 from benchmarks import corpus, score
 from PIL import Image
@@ -16,7 +17,7 @@ from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 from shade_worker.engine import layout, native
 from shade_worker.engine.geometry import Box, Cell, PageContent, Segment, TableRegion
-from shade_worker.engine.pipeline import DocumentError, _read_page, _render_crop, parse_pdf
+from shade_worker.engine.pipeline import DocumentError, _read_page, _render_crop, _text_visibility_warnings, parse_pdf
 from shade_worker.engine.render import render
 from shade_worker.ir import DocumentChunk, TableCell, TableData
 
@@ -37,6 +38,66 @@ def test_reads_known_documents(name: str) -> None:
         assert result[metric] == 1.0, metric
     if result.get("table_cells") is not None:
         assert result["table_cells"] == 1.0
+
+
+def test_off_page_text_is_preserved_and_structurally_warned() -> None:
+    def draw(page):
+        page.drawString(20, 100, "Visible clause")
+        page.drawString(250, 100, "off page hidden clause")
+
+    parsed = parse_pdf(make_pdf(draw, pagesize=(200, 200)), previews=False)
+    warning = next(item for item in parsed.warnings if item.code == "OFF_PAGE_TEXT")
+    assert warning.page_number == 1
+    assert warning.source_text == "off page hidden clause"
+    assert warning.source_bounds is not None and warning.source_bounds[0] > 200
+    assert "off page hidden clause" not in "\n".join(chunk.text for chunk in parsed.chunks)
+
+
+def test_near_white_text_is_flagged_but_not_removed() -> None:
+    def draw(page):
+        page.setFillColorRGB(1, 1, 1)
+        page.drawString(20, 100, "White clause")
+
+    parsed = parse_pdf(make_pdf(draw, pagesize=(200, 200)), previews=False)
+    assert any(item.code == "LOW_CONTRAST_TEXT" for item in parsed.warnings)
+    assert "White clause" in "\n".join(chunk.text for chunk in parsed.chunks)
+
+
+def test_rotated_visible_text_inside_page_is_not_flagged_as_off_page() -> None:
+    def draw(page):
+        page.saveState()
+        page.translate(100, 100)
+        page.rotate(90)
+        page.drawString(0, 0, "Rotated clause")
+        page.restoreState()
+
+    parsed = parse_pdf(make_pdf(draw, pagesize=(200, 200)), previews=False)
+    assert not any(item.code == "OFF_PAGE_TEXT" for item in parsed.warnings)
+    assert "Rotated clause" in "\n".join(chunk.text for chunk in parsed.chunks)
+
+
+def test_invisible_render_mode_is_detected_when_the_pdf_parser_exposes_it() -> None:
+    from types import SimpleNamespace
+
+    page = SimpleNamespace(bbox=(0, 0, 200, 200), cropbox=None, chars=[{
+        "text": "secret", "x0": 20, "x1": 50, "top": 20, "bottom": 32, "render_mode": 3,
+    }])
+    warnings = _text_visibility_warnings(page, 4)
+    assert [(item.code, item.page_number) for item in warnings] == [("INVISIBLE_TEXT", 4)]
+
+
+def test_invisible_pdf_text_render_operator_is_detected_and_preserved() -> None:
+    def draw(page):
+        page.drawString(20, 150, "Visible clause")
+        text = page.beginText(20, 100)
+        text.setTextRenderMode(3)
+        text.textOut("Invisible amount 999")
+        page.drawText(text)
+
+    parsed = parse_pdf(make_pdf(draw, pagesize=(200, 200)), previews=False)
+    warning = next(item for item in parsed.warnings if item.code == "INVISIBLE_TEXT")
+    assert warning.page_number == 1
+    assert warning.source_text and "Invisible amount 999" in warning.source_text
 
 
 def test_block_ranges_point_into_the_markdown() -> None:
@@ -289,3 +350,89 @@ def test_diagonal_watermark_is_filtered_and_rtl_runs_are_reordered() -> None:
     assert not native._vertical_angle({"matrix": (0.707, 0.707, -0.707, 0.707, 0, 0)})
     assert native._logical_rtl("םולש") == "שלום"
     assert native._logical_rtl("يبرع") == "عربي"
+
+
+def _warnings(draw, **options) -> dict[str, str]:
+    parsed = parse_pdf(make_pdf(draw, pagesize=(300, 300), **options), previews=False, ocr_enabled=False)
+    return {item.code: item.source_text for item in parsed.warnings}
+
+
+def test_white_text_on_a_dark_fill_is_not_flagged() -> None:
+    def draw(page):
+        page.setFillColorRGB(0.1, 0.2, 0.5)
+        page.rect(20, 200, 250, 20, fill=1, stroke=0)
+        page.setFillColorRGB(1, 1, 1)
+        page.drawString(30, 205, "Item Amount")
+
+    assert "LOW_CONTRAST_TEXT" not in _warnings(draw)
+
+
+def test_white_text_on_a_white_fill_over_a_dark_one_is_flagged() -> None:
+    def draw(page):
+        page.setFillColorRGB(0, 0, 0)
+        page.rect(20, 200, 250, 20, fill=1, stroke=0)
+        page.setFillColorRGB(1, 1, 1)
+        page.rect(20, 200, 250, 20, fill=1, stroke=0)
+        page.drawString(30, 205, "Buried")
+
+    assert _warnings(draw)["LOW_CONTRAST_TEXT"] == "Buried"
+
+
+def test_cmyk_white_is_flagged_and_full_ink_is_not() -> None:
+    def draw(page):
+        page.setFillColorCMYK(1, 1, 1, 1)
+        page.drawString(20, 200, "Rich black")
+        page.setFillColorCMYK(0, 0, 0, 0)
+        page.drawString(20, 100, "Paper white")
+
+    assert _warnings(draw)["LOW_CONTRAST_TEXT"] == "Paper white"
+
+
+def test_invisible_text_is_found_in_forms_and_only_the_hidden_text_is_named() -> None:
+    def hidden(page, words):
+        text = page.beginText(20, 100)
+        text.setTextRenderMode(3)
+        text.textOut(words)
+        page.drawText(text)
+
+    def draw(page):
+        page.beginForm("stamp")
+        hidden(page, "Hidden in a form")
+        page.endForm()
+        page.doForm("stamp")
+        page.drawString(20, 200, "Visible clause")
+
+    assert _warnings(draw)["INVISIBLE_TEXT"] == "Hidden in a form"
+
+
+def test_render_mode_ends_with_its_saved_state() -> None:
+    def draw(page):
+        page.saveState()
+        page._code.append("3 Tr")
+        page.restoreState()
+        page.drawString(20, 200, "Visible clause")
+
+    assert "INVISIBLE_TEXT" not in _warnings(draw)
+
+
+def _with_cropbox(*box: float) -> bytes:
+    def draw(page):
+        page.drawString(20, 150, "Inside the crop")
+        page.drawString(20, 20, "Below the crop")
+
+    source = pdfium.PdfDocument(make_pdf(draw, pagesize=(200, 200)))
+    source[0].set_cropbox(*box)
+    out = io.BytesIO()
+    source.save(out)
+    return out.getvalue()
+
+
+def test_text_outside_the_cropbox_is_flagged() -> None:
+    parsed = parse_pdf(_with_cropbox(0, 100, 200, 200), previews=False)
+    assert [item.source_text for item in parsed.warnings if item.code == "OFF_PAGE_TEXT"] == ["Below the crop"]
+    assert "Below the crop" not in "\n".join(chunk.text for chunk in parsed.chunks)
+
+
+def test_a_cropbox_larger_than_the_page_is_clipped_to_it() -> None:
+    [page] = parse_pdf(_with_cropbox(-50, -50, 300, 300), previews=False).pages
+    assert (page.width, page.height) == (200, 200)

@@ -224,3 +224,21 @@ def test_wire_format_matches_the_shared_contract() -> None:
     source = (Path(__file__).resolve().parents[3] / "packages/shared/src/job-protocol.ts").read_text(encoding="utf8")
     for name in ("protocolVersion", "parseKey", "leaseSeconds", "scannedPages", "inputTokens", "durationMs"):
         assert name in source
+
+
+def test_no_model_stage_begins_unless_the_api_has_recorded_it(settings, storage) -> None:
+    class Unreachable(FakeCallbacks):
+        def progress(self, job_id, attempt, stage, percent, message=None):
+            raise CallbackError("down")
+
+    reached: list[str] = []
+
+    def process(job, config, store, report):
+        report("PARSING", 10, None)
+        reached.append("parsed")
+        report("EXTRACTING", 50, None)
+        reached.append("model")
+
+    subject, api = runner(settings, storage, process, Unreachable())
+    assert subject.handle(payload()) == "failed"
+    assert reached == ["parsed"] and api.named("fail")[0].retryable

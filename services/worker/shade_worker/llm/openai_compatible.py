@@ -29,9 +29,13 @@ class OpenAICompatibleProvider:
         self._open = opener or urllib.request.urlopen
         self._sleep = sleep
 
-    def complete_json(self, *, system: str, prompt: str, schema: dict[str, Any], schema_name: str) -> Completion:
-        reply = self._post({
+    def complete_json(
+        self, *, system: str, prompt: str, schema: dict[str, Any], schema_name: str,
+        max_output_tokens: int | None = None,
+    ) -> Completion:
+        reply, attempts = self._post({
             "model": self.model,
+            "max_tokens": max_output_tokens or 4_096,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
             "response_format": {"type": "json_schema", "json_schema": {"name": schema_name, "strict": True, "schema": schema}},
         })
@@ -42,10 +46,12 @@ class OpenAICompatibleProvider:
             data = json.loads(choice["message"]["content"])
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             raise ProviderError("The model returned unreadable JSON.", retryable=True) from exc
-        usage = reply.get("usage") or {}
-        return Completion(data, reply.get("model") or self.model, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0))
+        usage = reply.get("usage")
+        input_tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else None
+        output_tokens = usage.get("completion_tokens") if isinstance(usage, dict) else None
+        return Completion(data, reply.get("model") or self.model, input_tokens, output_tokens, usage_reliable=attempts == 1)
 
-    def _post(self, body: dict[str, Any]) -> dict[str, Any]:
+    def _post(self, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
         headers = {"Content-Type": "application/json"}
         if self._settings.llm_api_key:
             headers["Authorization"] = f"Bearer {self._settings.llm_api_key}"
@@ -58,7 +64,7 @@ class OpenAICompatibleProvider:
             )
             try:
                 with self._open(request, timeout=self._settings.llm_timeout_seconds) as response:
-                    return json.loads(response.read())
+                    return json.loads(response.read()), attempt + 1
             except urllib.error.HTTPError as exc:
                 if exc.code in (401, 403, 404):
                     raise ProviderError(f"The model provider returned HTTP {exc.code}; check LLM_API_KEY, LLM_BASE_URL and LLM_MODEL.", code="PROVIDER_NOT_CONFIGURED") from exc

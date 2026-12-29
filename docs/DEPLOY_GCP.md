@@ -192,3 +192,21 @@ Before production traffic, staging must verify actual Cloud Run Job IAM invocati
 ## Important cost limits
 
 Cloud Run and Cloud Run Jobs can scale to zero, and Cloud Tasks/Cloud Scheduler do not require a permanently running worker. Neon, storage capacity/operations, image retention, network egress, logs, secret access and scheduled requests may still incur cost. GCS free usage and Google Cloud free-tier availability depend on region and account. Set billing alerts and storage lifecycle rules; verify current pricing and quotas in the project before deployment.
+
+Model extraction remains disabled in the UI unless a provider key, explicit input/output USD-per-million-token prices, and positive global/account daily USD limits are configured. Set `MODEL_MAX_TOKENS_PER_JOB` identically on API and worker; set API pricing and caps through deployment environment configuration (they are operational policy values, not guessed defaults). The API reserves the maximum job cost in PostgreSQL under global and account advisory locks before dispatch, whether or not it can see a provider key itself. A retry after the model stage began charges the earlier attempt in full and must reserve again, so it fails if the daily limit has no room. Worker token estimates include output allowance (`MODEL_MAX_OUTPUT_TOKENS_PER_REQUEST`, which also covers the model's thinking), bounded provider retries and one refusal fallback. A document over the per-job estimate keeps its Parse result and makes no model call. Completion reconciles against provider-reported usage; when usage is missing or the job ends without a trustworthy report, the full reservation remains charged. Reservations survive document/job deletion so deletion cannot reset daily spend. Configure pricing for the exact provider/model and review pricing changes before applying them.
+
+The local evaluation command and corpus/report instructions are in [`EXTRACT_EVALUATION.md`](EXTRACT_EVALUATION.md). It is an intentional live-provider call and must be run only by an operator who supplies an approved corpus, provider configuration, and a strict token budget.
+
+Before enabling a provider, supply deliberate values for these settings. The placeholders below intentionally do not prescribe a price or spending allowance:
+
+```powershell
+$ModelInputUsdPerMillion = 'operator-supplied-input-price'
+$ModelOutputUsdPerMillion = 'operator-supplied-output-price'
+$ModelGlobalDailyUsd = 'operator-approved-global-daily-limit'
+$ModelAccountDailyUsd = 'operator-approved-account-daily-limit'
+$ModelTokenCap = '100000'
+gcloud run services update $ApiService --region=$Region --update-env-vars="MODEL_MAX_TOKENS_PER_JOB=$ModelTokenCap,MODEL_INPUT_USD_PER_MILLION_TOKENS=$ModelInputUsdPerMillion,MODEL_OUTPUT_USD_PER_MILLION_TOKENS=$ModelOutputUsdPerMillion,MODEL_GLOBAL_DAILY_LIMIT_USD=$ModelGlobalDailyUsd,MODEL_ACCOUNT_DAILY_LIMIT_USD=$ModelAccountDailyUsd"
+gcloud run jobs update $WorkerJob --region=$Region --update-env-vars="MODEL_MAX_TOKENS_PER_JOB=$ModelTokenCap"
+```
+
+Only set `LLM_PROVIDER`/`LLM_MODEL` and attach the provider key from Secret Manager after selecting the exact model prices and caps. Keep the API and worker token cap equal. Provider keys belong in Secret Manager, not in `--set-env-vars`.

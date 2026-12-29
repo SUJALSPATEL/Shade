@@ -14,7 +14,7 @@ from datetime import date
 from typing import Any
 
 from ..engine.render import table_grid
-from ..ir import BoundingBox, DocumentChunk
+from ..ir import BoundingBox, DocumentChunk, ParseWarning
 
 #: Fewer characters than this match by accident anywhere in a long document, so
 #: a short quote only counts inside the block the model named.
@@ -37,9 +37,23 @@ class Evidence:
 
 
 class DocumentIndex:
-    def __init__(self, chunks: list[DocumentChunk]) -> None:
+    def __init__(self, chunks: list[DocumentChunk], suspicious: list[ParseWarning] | None = None) -> None:
         self._chunks = {c.chunk_id: c for c in chunks}
         self._folded = {c.chunk_id: fold(source_text(c)) for c in chunks}
+        self._hidden: dict[int | None, list[str]] = {}
+        for warning in suspicious or []:
+            self._hidden.setdefault(warning.page_number, []).append(fold(warning.source_text or ""))
+
+    def is_suspicious(self, evidence: Evidence) -> bool:
+        """Whether any telling word of the quote also appears in text a reader cannot see.
+
+        A warning that names no text covers its whole page. Matching words rather
+        than positions errs towards "inferred" when the text also appears visibly.
+        """
+        hidden = self._hidden.get(evidence.chunk.page_number, [])
+        words = [fold(word) for word in evidence.source_text.split()]
+        telling = [w for w in words if len(w) > 3 or any(c.isdigit() for c in w)] or [fold(evidence.source_text)]
+        return any(not text or any(word and word in text for word in telling) for text in hidden)
 
     def locate(self, block_id: str, quote: str) -> Evidence | None:
         needle = fold(quote)

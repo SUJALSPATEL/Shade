@@ -130,6 +130,9 @@ export interface ParseWarning {
   code: string;
   message: string;
   page_number: number | null;
+  source_text?: string | null;
+  /** PDF-point coordinates: x0, top, x1, bottom. May extend beyond the page. */
+  source_bounds?: [number, number, number, number] | null;
 }
 
 /* ── Extraction and classification ───────────────────────────────────────── */

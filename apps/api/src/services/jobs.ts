@@ -55,6 +55,7 @@ import type { JobDispatcher } from '../queue/dispatcher.js';
 import { getStorage } from '../storage/index.js';
 import { buildSplitResult, readParseResult } from './artifacts.js';
 import { sweepSources } from './sources.js';
+import { releaseQueuedModelBudget, renewModelBudget, reserveModelBudget, settleModelBudget } from './model-budget.js';
 
 /**
  * The job lifecycle. Every transition is a row-locked change in PostgreSQL, and
@@ -129,6 +130,9 @@ export async function createJobForDocument(input: {
       { documentId: document.id, operation, jobInput, maxAttempts: config.jobs.maxAttempts },
       tx,
     );
+    if ((operation === 'EXTRACT' || operation === 'CLASSIFY') && owner.userId) {
+      await reserveModelBudget(created.id, created.attempts, owner.userId, tx);
+    }
     await reflectJobStatus(document.id, 'QUEUED', tx);
     await recordActivity(
       {
@@ -242,6 +246,10 @@ export async function completeJob(jobId: string, report: JobCompleteReport): Pro
     const job = await lockAttempt(jobId, report.attempt, tx);
     await insertArtifacts({ documentId: job.document_id, jobId, artifacts }, tx);
     const { inputTokens, outputTokens, ...counts } = report.metrics;
+    await settleModelBudget(jobId, {
+      inputTokens: inputTokens ?? null,
+      outputTokens: outputTokens ?? null,
+    }, tx);
     const done = await markJobCompleted(
       {
         jobId,
@@ -313,7 +321,10 @@ async function settleFailure(job: JobRow, error: JobError, tx: PoolClient): Prom
   // A worker being replaced is not a sign of trouble: hand the job over at once,
   // and do not count it. The ceiling stops a job from being passed on for ever.
   const handover = error.code === 'WORKER_SHUTDOWN' && job.max_attempts < MAX_ATTEMPTS_WITH_HANDOVERS;
-  if (error.retryable && (handover || job.attempts < job.max_attempts)) {
+  const retry = error.retryable && (handover || job.attempts < job.max_attempts);
+  if (retry && !(await renewModelBudget(job, tx))) {
+    error = { ...error, message: 'The daily model spending limit left no room to retry this job.', retryable: false };
+  } else if (retry) {
     const backoff = Math.min(
       RETRY_MAX_SECONDS,
       RETRY_BASE_SECONDS * 4 ** (job.attempts - 1) * (1 + Math.random() * 0.25),
@@ -323,6 +334,7 @@ async function settleFailure(job: JobRow, error: JobError, tx: PoolClient): Prom
     return true;
   }
   await markJobEnded(job.id, 'FAILED', error, tx);
+  await settleModelBudget(job.id, null, tx);
   await reflectJobStatus(job.document_id, 'FAILED', tx);
   await scheduleSourceDeletion(job.document_id, config.sourceRetention.afterFailure, tx);
   const document = await findDocumentRowById(job.document_id, tx);
@@ -376,6 +388,7 @@ export async function cancelJob(jobId: string, owner: DocumentOwner): Promise<Jo
     if (job.status === 'CANCELLED') return;
     if (job.status === 'COMPLETED' || job.status === 'FAILED') throw errors.conflict('This job has already finished.');
     await markJobEnded(jobId, 'CANCELLED', null, tx);
+    await releaseQueuedModelBudget(jobId, tx);
     await reflectJobStatus(job.document_id, 'UPLOADED', tx);
     await scheduleSourceDeletion(job.document_id, config.sourceRetention.afterFailure, tx);
     if (owner.sessionId && !owner.userId && !job.started_at) await refundAnonymousQuota(owner.sessionId, tx);

@@ -102,6 +102,8 @@ class Settings:
     llm_base_url: str = ""
     llm_timeout_seconds: float = 120.0
     llm_max_retries: int = 2
+    llm_max_tokens_per_job: int = 100_000
+    llm_max_output_tokens: int = 4_096
 
     @property
     def dead_letter_queue(self) -> str:
@@ -170,7 +172,11 @@ class Settings:
             llm_base_url=text("LLM_BASE_URL", "").rstrip("/"),
             llm_timeout_seconds=number("LLM_TIMEOUT_SECONDS", 120.0, float),
             llm_max_retries=number("LLM_MAX_RETRIES", 2),
+            llm_max_tokens_per_job=number("MODEL_MAX_TOKENS_PER_JOB", 100_000),
+            llm_max_output_tokens=number("MODEL_MAX_OUTPUT_TOKENS_PER_REQUEST", 4_096),
         )
+        if settings.llm_max_tokens_per_job < 1 or settings.llm_max_output_tokens < 1:
+            raise ConfigError("Model token limits must be greater than zero.")
         if settings.environment == "production" and "replace-me" in settings.worker_token:
             raise ConfigError("WORKER_SHARED_TOKEN still holds the development placeholder.")
         return settings

@@ -170,11 +170,16 @@ class JobRunner:
             # Every new stage, but at most one page update a second.
             if stage == state["stage"] and now - state["sent"] < 1.0:
                 return
+            entered = stage != state["stage"]
             state.update(stage=stage, percent=percent, sent=now)
             try:
                 self.callbacks.progress(envelope.job_id, envelope.attempt, stage, percent, message)
             except CallbackError as exc:
                 logger.warning("job.progress_failed", extra={"job_id": envelope.job_id, "reason": str(exc)})
+                # The API budgets retries by whether this stage was reached, so
+                # no model may be called until it knows.
+                if entered and stage == "EXTRACTING":
+                    raise
 
         return report
 

@@ -2842,6 +2842,7 @@
           "SOURCE_EXPIRED",
           "PROVIDER_NOT_CONFIGURED",
           "PROVIDER_ERROR",
+          "MODEL_TOKEN_LIMIT",
           "PROCESSOR_TIMEOUT",
           "PROCESSOR_ERROR",
           "WORKER_SHUTDOWN",
@@ -3684,6 +3685,28 @@
               "number",
               "null"
             ]
+          },
+          "source_text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source_bounds": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 4,
+                "maxItems": 4
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "PDF-point coordinates: x0, top, x1, bottom. May extend beyond the page."
           }
         },
         "required": [
