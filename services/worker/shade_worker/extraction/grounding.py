@@ -13,13 +13,14 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
+from ..engine.render import table_grid
 from ..ir import BoundingBox, DocumentChunk
 
 #: Fewer characters than this match by accident anywhere in a long document, so
 #: a short quote only counts inside the block the model named.
 _MIN_GLOBAL_MATCH = 8
-_NUMBER = re.compile(r"\d[\d.,'\u00a0\u202f ]*\d|\d")
-_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+_NUMBER = re.compile(r"(?<![\w.,])(?:\(\s*)?[-+−]?\s*\d(?:[\d.,'\u00a0\u202f ]*\d)?\s*\)?(?![\w.,])")
+_MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december")
 
 
 def fold(text: str) -> str:
@@ -38,7 +39,7 @@ class Evidence:
 class DocumentIndex:
     def __init__(self, chunks: list[DocumentChunk]) -> None:
         self._chunks = {c.chunk_id: c for c in chunks}
-        self._folded = {c.chunk_id: fold(_full_text(c)) for c in chunks}
+        self._folded = {c.chunk_id: fold(source_text(c)) for c in chunks}
 
     def locate(self, block_id: str, quote: str) -> Evidence | None:
         needle = fold(quote)
@@ -53,13 +54,18 @@ class DocumentIndex:
         return _evidence(self._chunks[hits[0]], needle, quote) if hits else None
 
 
-def _full_text(chunk: DocumentChunk) -> str:
+def source_text(chunk: DocumentChunk) -> str:
+    label = {"header": "[Header] ", "footer": "[Footer] "}.get(chunk.type, "")
     if chunk.table is not None:
-        return "\n".join(c.text for c in chunk.table.cells)
+        return label + "\n" + "\n".join(" | ".join(row) for row in table_grid(chunk.table))
     if chunk.form is not None:
         checked = "" if chunk.form.checked is None else ("checked" if chunk.form.checked else "unchecked")
-        return " ".join(filter(None, (chunk.form.label, chunk.form.name, chunk.form.value, checked)))
-    return "\n".join(chunk.items) if chunk.items else chunk.text
+        state = chunk.form.value or "" if chunk.form.checked is None else checked
+        return label + f"{chunk.form.label or chunk.form.name}: {state}"
+    if chunk.type == "heading":
+        return label + f"{'#' * (chunk.heading_level or 1)} {chunk.text}"
+    body = "\n".join(chunk.items) if chunk.items else chunk.text
+    return label + body
 
 
 def _evidence(chunk: DocumentChunk, needle: str, quote: str) -> Evidence:
@@ -92,12 +98,17 @@ def _union(boxes: list[BoundingBox]) -> BoundingBox:
 
 def readings(token: str) -> set[float]:
     """Every number ``token`` could be, since "1.234" depends on the locale."""
-    digits = re.sub(r"[\s'\u00a0\u202f]", "", token)
+    raw = token.strip()
+    negative = raw.startswith("(") and raw.endswith(")")
+    raw = raw.strip("() ").replace("−", "-")
+    sign = -1 if negative or raw.startswith("-") else 1
+    raw = raw.lstrip("+-")
+    digits = re.sub(r"[\s'\u00a0\u202f]", "", raw)
     options = {digits.replace(",", ""), digits.replace(".", "").replace(",", ".")}
     found: set[float] = set()
     for option in options:
         try:
-            found.add(float(option))
+            found.add(sign * float(option))
         except ValueError:
             continue
     return found
@@ -110,16 +121,51 @@ def supports(value: Any, kind: str, quote: str) -> bool:
     the value was inferred, and the result says so.
     """
     if kind in ("number", "integer"):
-        return any(abs(abs(float(value)) - n) < 1e-9 * max(1.0, n) for t in _NUMBER.findall(quote) for n in readings(t.strip()))
+        expected = float(value)
+        return any(abs(expected - n) < 1e-9 * max(1.0, abs(n)) for t in _NUMBER.findall(quote) for n in readings(t.strip()))
     if kind == "date":
         try:
             day = date.fromisoformat(value)
         except (TypeError, ValueError):
             return False
-        numbers = {int(n) for n in re.findall(r"\d+", quote)}
-        month = day.month in numbers or _MONTHS[day.month - 1] in quote.casefold()
-        return day.day in numbers and month and bool({day.year, day.year % 100} & numbers)
+        return day in _date_readings(quote)
     if kind == "boolean":
         return False
-    needle = fold(str(value))
-    return bool(needle) and needle in fold(quote)
+    needle = _tokens(str(value))
+    haystack = _tokens(quote)
+    return bool(needle) and any(haystack[i : i + len(needle)] == needle for i in range(len(haystack) - len(needle) + 1))
+
+
+def _tokens(text: str) -> list[str]:
+    normalized = unicodedata.normalize("NFKD", text).casefold()
+    return re.findall(r"[^\W_]+", normalized, flags=re.UNICODE)
+
+
+def _date_readings(text: str) -> set[date]:
+    """Parse only unambiguous numeric dates or dates with a named month."""
+    normalized = unicodedata.normalize("NFKD", text).casefold()
+    found: set[date] = set()
+    month_alt = "|".join(_MONTHS)
+    for match in re.finditer(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({month_alt})\s+(\d{{4}})\b", normalized):
+        day, month_name, year = match.groups()
+        _add_date(found, year, str(_MONTHS.index(month_name) + 1), day)
+    for match in re.finditer(rf"\b({month_alt})\s+(\d{{1,2}})(?:st|nd|rd|th)?,?\s+(\d{{4}})\b", normalized):
+        month_name, day, year = match.groups()
+        _add_date(found, year, str(_MONTHS.index(month_name) + 1), day)
+    for match in re.finditer(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b", normalized):
+        year, month, day = match.groups()
+        _add_date(found, year, month, day)
+    for match in re.finditer(r"\b(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2}|\d{4})\b", normalized):
+        first, second, year_text = map(int, match.groups())
+        if first != second:  # Day/month ordering is unknown without a locale.
+            continue
+        year = 2000 + year_text if year_text < 100 else year_text
+        _add_date(found, str(year), str(first), str(second))
+    return found
+
+
+def _add_date(found: set[date], year: str, month: str, day: str) -> None:
+    try:
+        found.add(date(int(year), int(month), int(day)))
+    except ValueError:
+        return

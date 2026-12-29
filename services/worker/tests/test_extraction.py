@@ -7,7 +7,7 @@ from shade_worker.engine.pipeline import parse_pdf
 from shade_worker.extraction.grounding import DocumentIndex, supports
 from shade_worker.extraction.schema import answer_schema
 from shade_worker.extraction.service import coerce, extract
-from shade_worker.ir import BoundingBox, DocumentChunk, TableCell, TableData, TextLine
+from shade_worker.ir import BoundingBox, DocumentChunk, FormFieldData, TableCell, TableData, TextLine
 from shade_worker.models import SchemaField
 
 BOX = BoundingBox(x=0.1, y=0.1, width=0.5, height=0.1)
@@ -41,6 +41,43 @@ def test_values_carry_their_source() -> None:
     assert issued.status == "verified"
     assert days.status == "inferred"
     assert result.usage.input_tokens == 100
+
+
+def test_headers_and_footers_are_labelled_model_context() -> None:
+    header = block("p1_b001", "Invoice number: INV-2045", type="header")
+    model = FakeModel({"invoice": [said("INV-2045", "p1_b001", "Invoice number: INV-2045")]})
+    extract([header], [SchemaField(name="invoice", type="string")], "Invoice", model)
+    assert "[Header] Invoice number: INV-2045" in model.prompts[0]
+
+
+def test_form_value_is_grounded_against_the_exact_model_text() -> None:
+    form = block("p1_b001", "", type="form_field", form=FormFieldData(
+        name="customer", label="Name", value="John", field_type="text",
+    ))
+    result = extract([form], [SchemaField(name="name", type="string")], "Form", FakeModel({
+        "name": [said("John", "p1_b001", "Name: John")],
+    }))
+    assert result.fields[0].status == "verified"
+    assert result.data == {"name": "John"}
+
+
+def test_legitimate_equal_values_at_distinct_positions_are_preserved() -> None:
+    chunks = [block("p1_b001", "Taxi 100.00"), block("p1_b002", "Taxi 100.00")]
+    result = extract(chunks, [SchemaField(name="rows", type="array<string>")], "Expenses", FakeModel({
+        "rows": [said("Taxi 100.00", "p1_b001", "Taxi 100.00"), said("Taxi 100.00", "p1_b002", "Taxi 100.00")],
+    }))
+    assert result.data["rows"] == ["Taxi 100.00", "Taxi 100.00"]
+
+
+def test_overlapping_windows_deduplicate_by_source_not_value() -> None:
+    chunks = [block("p1_b001", "Taxi 100.00"), block("p1_b002", "Taxi 100.00")]
+    repeated = said("Taxi 100.00", "p1_b001", "Taxi 100.00")
+    other = said("Taxi 100.00", "p1_b002", "Taxi 100.00")
+    result = extract(
+        chunks, [SchemaField(name="rows", type="array<string>")], "Expenses",
+        FakeModel({"rows": [repeated]}, {"rows": [repeated, other]}), window_chars=24,
+    )
+    assert result.data["rows"] == ["Taxi 100.00", "Taxi 100.00"]
 
 
 def test_invented_passages_are_withheld() -> None:
@@ -105,6 +142,11 @@ def test_evidence_narrows_to_the_cell_and_the_line() -> None:
     (1234.5, "number", "EUR 1.234,50", True), (1234.5, "number", "1,234.50", True), (-300, "number", "(300)", True),
     (12, "number", "1,234", False), ("2025-03-03", "date", "03/03/25", True), ("2025-04-03", "date", "3 March 2025", False),
     ("acme gmbh", "string", "Acme  GmbH.", True), (True, "boolean", "yes", False), (4200000, "number", "$4.2 million", False),
+    (1250.5, "number", "$1,250.50", True), (12505, "number", "$1,250.50", False),
+    (300, "number", "-300", False), (-300, "number", "300", False),
+    ("Paid", "string", "Unpaid", False), ("INV-20", "string", "INV-2045", False),
+    ("2025-12-03", "date", "3 December 2025", True), ("2025-03-03", "date", "3 December 2025", False),
+    ("2025-03-12", "date", "03/12/2025", False),
 ])
 def test_supports(value, kind, quote, expected) -> None:
     assert supports(value, kind, quote) is expected

@@ -2,18 +2,16 @@
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Literal
 
-from ..engine.render import table_grid
-from ..ir import FURNITURE_TYPES, BoundingBox, DocumentChunk
+from ..ir import BoundingBox, DocumentChunk
 from ..llm import LLMProvider
 from ..models import CamelModel, SchemaField
-from .grounding import DocumentIndex, Evidence, supports
+from .grounding import DocumentIndex, Evidence, source_text, supports
 from .schema import answer_schema
 
 #: Characters of document per request, roughly 60k tokens. Longer documents are
@@ -88,7 +86,7 @@ def extract(
     chunks: list[DocumentChunk], fields: list[SchemaField], schema_name: str, provider: LLMProvider,
     *, progress: Callable[[int, int], None] = lambda done, total: None, window_chars: int = WINDOW_CHARS,
 ) -> ExtractionResult:
-    readable = [c for c in chunks if c.type not in FURNITURE_TYPES]
+    readable = [c for c in chunks if c.type != "page_number"]
     windows = list(_windows(readable, window_chars))
     warnings: list[str] = []
     if len(windows) > MAX_WINDOWS:
@@ -111,7 +109,7 @@ def extract(
         usage.requests += 1
         usage.input_tokens += completion.input_tokens
         usage.output_tokens += completion.output_tokens
-        answer = _merge(answer, completion.data, fields)
+        answer = _merge(answer, completion.data, fields, deduplicate_overlaps=number > 0)
         progress(number + 1, len(windows))
 
     run = _Run(DocumentIndex(readable))
@@ -157,31 +155,47 @@ def _pieces(text: str, limit: int) -> Iterator[str]:
 
 
 def _block_text(chunk: DocumentChunk) -> str:
-    if chunk.table is not None:
-        return "\n" + "\n".join(" | ".join(row) for row in table_grid(chunk.table))
-    if chunk.form is not None:
-        state = chunk.form.value or "" if chunk.form.checked is None else ("checked" if chunk.form.checked else "unchecked")
-        return f"{chunk.form.label or chunk.form.name}: {state}"
-    if chunk.type == "heading":
-        return f"{'#' * (chunk.heading_level or 1)} {chunk.text}"
-    return "\n".join(chunk.items) if chunk.items else chunk.text
+    return source_text(chunk)
 
 
-def _merge(left: dict[str, Any], right: dict[str, Any], fields: list[SchemaField]) -> dict[str, Any]:
+def _merge(
+    left: dict[str, Any], right: dict[str, Any], fields: list[SchemaField], *, deduplicate_overlaps: bool = False,
+) -> dict[str, Any]:
     merged: dict[str, Any] = {}
     for spec in fields:
         a, b = left.get(spec.name), right.get(spec.name)
         if spec.type == "object":
-            merged[spec.name] = _merge(a or {}, b or {}, spec.fields or [])
+            merged[spec.name] = _merge(a or {}, b or {}, spec.fields or [], deduplicate_overlaps=deduplicate_overlaps)
         else:
-            rows, seen = [], set()
-            for item in [*(a or []), *(b or [])]:
-                key = json.dumps(item, sort_keys=True)
-                if key not in seen:
-                    seen.add(key)
-                    rows.append(item)
+            rows = list(a or [])
+            previous = {_source_identity(item) for item in rows}
+            for item in b or []:
+                identity = _source_identity(item)
+                if deduplicate_overlaps and identity is not None and identity in previous:
+                    continue
+                rows.append(item)
             merged[spec.name] = rows
     return merged
+
+
+def _source_identity(value: Any) -> tuple[tuple[str, str], ...] | None:
+    """Stable source coordinates; values alone never establish duplicate identity."""
+    found: list[tuple[str, str]] = []
+
+    def visit(item: Any) -> None:
+        if isinstance(item, dict):
+            block, quote = item.get("block"), item.get("quote")
+            if isinstance(block, str) and block and isinstance(quote, str) and quote.strip():
+                found.append((block, quote))
+            else:
+                for child in item.values():
+                    visit(child)
+        elif isinstance(item, list):
+            for child in item:
+                visit(child)
+
+    visit(value)
+    return tuple(sorted(found)) if found else None
 
 
 def _resolve_object(answer: Any, fields: list[SchemaField], prefix: str, run: _Run) -> dict[str, Any]:
