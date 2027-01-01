@@ -164,7 +164,8 @@ class S3Storage:
             aws_access_key_id=settings.s3_access_key_id or None,
             aws_secret_access_key=settings.s3_secret_access_key or None,
             config=Config(
-                s3={"addressing_style": "path" if settings.s3_force_path_style else "auto"},
+                # Not "auto": with a custom endpoint, botocore takes that to mean "path".
+                s3={"addressing_style": "path" if settings.s3_force_path_style else "virtual"},
                 retries={"max_attempts": 4, "mode": "standard"},
                 connect_timeout=5, read_timeout=60,
                 # Newer default checksums are rejected by several compatible stores.

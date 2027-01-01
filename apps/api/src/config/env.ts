@@ -59,6 +59,7 @@ const schema = z.object({
 
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required — copy .env.example to .env'),
   PGPOOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
+  PGPOOL_IDLE_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(600_000).default(10_000),
 
   REDIS_URL: z.string().default('redis://localhost:6379'),
   QUEUE_DRIVER: z.enum(['redis', 'inline', 'modal']).default('redis'),
@@ -78,7 +79,8 @@ const schema = z.object({
   S3_ENDPOINT: z.string().default(''),
   S3_ACCESS_KEY_ID: z.string().default(''),
   S3_SECRET_ACCESS_KEY: z.string().default(''),
-  S3_FORCE_PATH_STYLE: booleanish.default(true),
+  S3_FORCE_PATH_STYLE: booleanish.default(false),
+  S3_DIRECT_UPLOADS: booleanish.default(true),
 
   WORKER_SHARED_TOKEN: z.string().min(8, 'WORKER_SHARED_TOKEN must be set').default('dev-worker-token'),
   WORKER_LEASE_SECONDS: z.coerce.number().int().min(15).max(3600).default(60),
@@ -199,6 +201,7 @@ export const config = {
   database: {
     url: raw.DATABASE_URL,
     poolMax: raw.PGPOOL_MAX,
+    idleTimeoutMs: raw.PGPOOL_IDLE_TIMEOUT_MS,
   },
 
   redis: {
@@ -229,6 +232,7 @@ export const config = {
       accessKeyId: raw.S3_ACCESS_KEY_ID,
       secretAccessKey: raw.S3_SECRET_ACCESS_KEY,
       forcePathStyle: raw.S3_FORCE_PATH_STYLE,
+      directUploads: raw.S3_DIRECT_UPLOADS,
     },
   },
 

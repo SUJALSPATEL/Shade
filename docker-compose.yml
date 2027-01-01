@@ -80,7 +80,7 @@ services:
 
   # Optional: S3-compatible storage, for testing STORAGE_DRIVER=s3 locally.
   #   docker compose --profile object-storage up -d
-  # then set S3_ENDPOINT=http://localhost:9000 and the keys below, and create
+  # then set S3_ENDPOINT=http://localhost:9000, S3_FORCE_PATH_STYLE=true and the keys below, and create
   # the bucket named in S3_BUCKET with any S3 client.
   object-storage:
     image: versity/versitygw:latest

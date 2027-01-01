@@ -85,7 +85,7 @@ class Settings:
     s3_endpoint: str = ""
     s3_access_key_id: str = ""
     s3_secret_access_key: str = ""
-    s3_force_path_style: bool = True
+    s3_force_path_style: bool = False
 
     max_pages: int = 1000
     max_scanned_pages: int = 50
@@ -158,7 +158,7 @@ class Settings:
             s3_endpoint=text("S3_ENDPOINT", ""),
             s3_access_key_id=text("S3_ACCESS_KEY_ID", ""),
             s3_secret_access_key=text("S3_SECRET_ACCESS_KEY", ""),
-            s3_force_path_style=flag("S3_FORCE_PATH_STYLE", True),
+            s3_force_path_style=flag("S3_FORCE_PATH_STYLE", False),
             max_pages=number("MAX_DOCUMENT_PAGES", 1000),
             max_scanned_pages=number("MAX_SCANNED_PAGES", 50),
             max_document_bytes=number("MAX_UPLOAD_BYTES", 52_428_800),

@@ -23,7 +23,10 @@ export interface Queryable {
 export const pool = new Pool({
   connectionString: config.database.url,
   max: config.database.poolMax,
-  idleTimeoutMillis: 30_000,
+  // Connections open on first use and close soon after the last one. An open
+  // connection keeps both this service and a scale-to-zero database awake.
+  min: 0,
+  idleTimeoutMillis: config.database.idleTimeoutMs,
   connectionTimeoutMillis: 10_000,
   // Money, counts and byte sizes all fit comfortably; keep bigint as a string
   // rather than silently losing precision on very large artifacts.

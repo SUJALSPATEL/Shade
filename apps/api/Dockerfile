@@ -21,7 +21,7 @@ RUN mkdir -p /data && chown node:node /data
 USER node
 WORKDIR /app/apps/api
 EXPOSE 4000
-HEALTHCHECK --interval=15s --timeout=5s --start-period=20s CMD wget -qO- http://127.0.0.1:4000/api/health/live || exit 1
+HEALTHCHECK --interval=15s --timeout=5s --start-period=20s CMD wget -qO- http://127.0.0.1:${PORT:-${API_PORT:-4000}}/api/health/live || exit 1
 # Node runs as PID 1, so it gets SIGTERM and shuts down cleanly.
 # Migrations use the same image: node --import tsx src/db/migrate.ts
 CMD ["node", "--import", "tsx", "src/index.ts"]

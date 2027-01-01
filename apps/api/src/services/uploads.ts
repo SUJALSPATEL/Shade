@@ -12,6 +12,8 @@ import { ObjectTooLargeError, getStorage } from '../storage/index.js';
 
 /** PDF is the one input format the engine parses today. */
 const ALLOWED_MIME_TYPE = 'application/pdf';
+/** Readers accept a few stray bytes before a PDF's header, so look near the start. */
+const HEADER_BYTES = 1024;
 
 export async function presignUpload(input: {
   owner: DocumentOwner;
@@ -100,9 +102,9 @@ export async function receiveUpload(input: {
  */
 export async function verifyUpload(ticket: UploadTicketRow): Promise<{ sizeBytes: number; sha256: string }> {
   const storage = getStorage();
-  let data: Buffer;
+  let stream: Readable;
   try {
-    data = await storage.get(ticket.storage_key);
+    ({ stream } = await storage.getStream(ticket.storage_key));
   } catch {
     throw errors.validation({ ticketId: 'No completed upload found. Upload the file first.' });
   }
@@ -110,12 +112,23 @@ export async function verifyUpload(ticket: UploadTicketRow): Promise<{ sizeBytes
     await storage.delete(ticket.storage_key).catch(() => undefined);
     throw error;
   };
-  if (data.length === 0) return reject(errors.emptyFile());
   const maxBytes = Math.min(config.storage.maxUploadBytes, Number(ticket.declared_bytes));
-  if (data.length > maxBytes) {
-    return reject(errors.fileTooLarge(data.length, maxBytes));
+  const hash = createHash('sha256');
+  let start: Buffer = Buffer.alloc(0);
+  let sizeBytes = 0;
+  // Chunk by chunk: a file can be a tenth of this process's memory.
+  try {
+    for await (const chunk of stream as AsyncIterable<Buffer>) {
+      sizeBytes += chunk.length;
+      if (sizeBytes > maxBytes) break;
+      if (start.length < HEADER_BYTES) start = Buffer.concat([start, chunk.subarray(0, HEADER_BYTES - start.length)]);
+      hash.update(chunk);
+    }
+  } catch (error) {
+    throw errors.storage('The uploaded file could not be read. Try again.', error);
   }
-  // Readers accept a few stray bytes before the header, so look near the start.
-  if (!data.subarray(0, 1024).includes(Buffer.from('%PDF-'))) return reject(errors.invalidFileType('unknown content'));
-  return { sizeBytes: data.length, sha256: createHash('sha256').update(data).digest('hex') };
+  if (sizeBytes === 0) return reject(errors.emptyFile());
+  if (sizeBytes > maxBytes) return reject(errors.fileTooLarge(sizeBytes, maxBytes));
+  if (!start.includes('%PDF-')) return reject(errors.invalidFileType('unknown content'));
+  return { sizeBytes, sha256: hash.digest('hex') };
 }

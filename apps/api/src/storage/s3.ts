@@ -8,6 +8,7 @@ import {
   S3Client,
   type GetObjectCommandOutput,
 } from '@aws-sdk/client-s3';
+import { Upload } from '@aws-sdk/lib-storage';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Readable } from 'node:stream';
 import { config } from '../config/env.js';
@@ -23,21 +24,30 @@ import {
   type UploadTarget,
 } from './types.js';
 
+/** S3's smallest part. One is in memory at a time. */
+const UPLOAD_PART_BYTES = 5 * 1024 * 1024;
+
 /**
  * S3-compatible storage: Railway Buckets, AWS S3, Cloudflare R2, MinIO.
- * Browsers upload straight to the bucket, which needs a
- * CORS rule allowing PUT from the web origin.
+ * Browsers upload straight to the bucket, which needs a CORS rule allowing PUT
+ * with a content-type header from the web origin.
  */
 export class S3Storage implements StorageService {
   readonly driver = 's3' as const;
-  private readonly bucket = config.storage.s3.bucket;
+  private readonly bucket: string;
+  private readonly directUploads: boolean;
   private readonly client: S3Client;
 
-  constructor() {
-    const { region, endpoint, accessKeyId, secretAccessKey, forcePathStyle } = config.storage.s3;
+  constructor(settings: S3Settings = config.storage.s3) {
+    const { region, endpoint, accessKeyId, secretAccessKey, forcePathStyle } = settings;
+    this.bucket = settings.bucket;
+    this.directUploads = settings.directUploads;
     this.client = new S3Client({
       region,
       forcePathStyle,
+      // A connection kept for reuse sends TCP keepalive probes, which counts as
+      // traffic where an idle service is put to sleep.
+      requestHandler: { httpAgent: { keepAlive: false }, httpsAgent: { keepAlive: false } },
       ...(endpoint ? { endpoint } : {}),
       // Without explicit keys the SDK uses its normal chain (instance roles).
       ...(accessKeyId ? { credentials: { accessKeyId, secretAccessKey } } : {}),
@@ -60,16 +70,24 @@ export class S3Storage implements StorageService {
     return { key: input.key, sizeBytes: body.length, lastModified: new Date() };
   }
 
-  /** Only used when a client uploads through the API although the bucket could take it directly. */
+  /** For uploads that go through the API. Sends parts as they arrive and abandons them all on failure. */
   async putStream(input: { key: string; stream: Readable; contentType: string; maxBytes: number }): Promise<StoredObject> {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of input.stream as AsyncIterable<Buffer>) {
-      size += chunk.length;
-      if (size > input.maxBytes) throw new ObjectTooLargeError(input.key, input.maxBytes);
-      chunks.push(chunk);
-    }
-    return this.put({ key: input.key, body: Buffer.concat(chunks), contentType: input.contentType });
+    let sizeBytes = 0;
+    const limited = async function* (): AsyncGenerator<Buffer> {
+      for await (const chunk of input.stream as AsyncIterable<Buffer>) {
+        sizeBytes += chunk.length;
+        if (sizeBytes > input.maxBytes) throw new ObjectTooLargeError(input.key, input.maxBytes);
+        yield chunk;
+      }
+    };
+    const upload = new Upload({
+      client: this.client,
+      params: { ...this.target(input.key), Body: Readable.from(limited(), { objectMode: false }), ContentType: input.contentType },
+      partSize: UPLOAD_PART_BYTES,
+      queueSize: 1,
+    });
+    await upload.done().catch((error) => this.fail(error, input.key));
+    return { key: input.key, sizeBytes, lastModified: new Date() };
   }
 
   private read(key: string, range?: string): Promise<GetObjectCommandOutput> {
@@ -131,8 +149,9 @@ export class S3Storage implements StorageService {
     }
   }
 
-  /** The signature covers the declared length, so the bucket refuses any other size. */
-  async createUploadTarget(input: { key: string; contentType: string; expiresInSeconds: number; sizeBytes: number }): Promise<UploadTarget> {
+  /** Null sends the upload through the API. The signature covers the declared length, so the bucket refuses any other size. */
+  async createUploadTarget(input: { key: string; contentType: string; expiresInSeconds: number; sizeBytes: number }): Promise<UploadTarget | null> {
+    if (!this.directUploads) return null;
     const url = await getSignedUrl(
       this.client,
       new PutObjectCommand({ ...this.target(input.key), ContentType: input.contentType, ContentLength: input.sizeBytes }),
@@ -152,6 +171,8 @@ export class S3Storage implements StorageService {
     throw new StorageError(`Object storage request failed: ${(error as Error).name}`, key, { cause: error });
   }
 }
+
+export type S3Settings = (typeof config)['storage']['s3'];
 
 function isMissing(error: unknown): boolean {
   const { name, $metadata } = error as { name?: string; $metadata?: { httpStatusCode?: number } };

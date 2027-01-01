@@ -28,8 +28,7 @@ async function main(): Promise<void> {
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
   process.on('unhandledRejection', (reason) => app.log.error({ err: reason }, 'Unhandled promise rejection'));
 
-  // Both address families. Listening on IPv4 alone makes every "localhost" call
-  // wait two seconds on Windows, where the name resolves to ::1 first.
+  // Hosts such as Railway choose the port and reach it from outside the container.
   const port = Number(process.env.PORT ?? config.api.port);
   if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new Error('PORT must be a valid TCP port.');
   await app.listen({ port, host: '0.0.0.0' });

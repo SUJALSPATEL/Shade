@@ -86,8 +86,9 @@ export interface StorageService {
   /**
    * A URL the *client* can upload to directly, bypassing the API process.
    *
-   * Returns `null` when the backend cannot sign uploads itself — the local
-   * filesystem adapter has no signing authority, so the presign service falls
+   * Returns `null` when uploads should not go there directly — the local
+   * filesystem adapter has no signing authority, and S3_DIRECT_UPLOADS=false
+   * turns it off for a bucket — so the presign service falls
    * back to the API-mediated direct-upload endpoint. Callers must handle both.
    * Anything returned is single-use and time-limited.
    */
