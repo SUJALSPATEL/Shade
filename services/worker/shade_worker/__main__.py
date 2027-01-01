@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import argparse
 import logging
+import signal
 import sys
 import threading
 
 from . import __version__
-from .callbacks import CallbackClient, CallbackError
+from .callbacks import CallbackClient, CallbackError, LeaseLost
 from .config import ConfigError, Settings
 from .logs import configure_logging
 from .queue import JobQueueError, RedisJobQueue
@@ -44,12 +45,18 @@ def main(argv: list[str] | None = None) -> int:
         callbacks = CallbackClient(settings.api_url, settings.worker_token, settings.worker_id)
         try:
             payload = callbacks.fetch_envelope(args.job_id)
+        except LeaseLost:
+            # A second delivery of a job that is running or done. Nothing is wrong.
+            logger.info("job.skipped", extra={"job_id": args.job_id})
+            return 0
         except CallbackError as exc:
             logger.error("job.load_failed", extra={"job_id": args.job_id, "reason": str(exc)})
             return 1
         from .runtime import JobRunner
-        outcome = JobRunner(settings, create_storage(settings), callbacks).handle(payload)
-        return 0 if outcome in ("completed", "failed", "skipped") else 1
+        stop = threading.Event()
+        signal.signal(signal.SIGTERM, lambda *_: stop.set())
+        outcome = JobRunner(settings, create_storage(settings), callbacks, stopping=stop.is_set).handle(payload)
+        return 0 if outcome in ("completed", "failed", "skipped", "abandoned") else 1
     if args.once:
         consume(settings, threading.Event(), once=True)
         return 0

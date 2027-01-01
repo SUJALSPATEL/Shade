@@ -1,3 +1,4 @@
 -r requirements.txt
 pytest>=8,<10
+modal>=1.7.1,<2            # deploys and tests modal_app.py
 reportlab>=5.2,<6           # generates the benchmark corpus

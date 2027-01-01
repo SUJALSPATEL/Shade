@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import signal
 import time
 import urllib.error
 from dataclasses import replace
@@ -64,6 +65,54 @@ def test_job_id_cli_runs_exactly_one_loaded_job(monkeypatch, settings, storage) 
     monkeypatch.setattr(runtime, "JobRunner", Runner)
     assert cli.main(["--job-id", "job-1"]) == 0
     assert len(calls) == 1
+
+
+def test_sigterm_asks_a_one_shot_worker_to_hand_its_job_back(monkeypatch, settings, storage) -> None:
+    from shade_worker import __main__ as cli
+    from shade_worker import runtime
+
+    seen = []
+
+    class Runner:
+        def __init__(self, *_, stopping): self.stopping = stopping
+        def handle(self, _):
+            seen.append(self.stopping())
+            signal.raise_signal(signal.SIGTERM)
+            seen.append(self.stopping())
+            return "failed"
+
+    monkeypatch.setattr(cli.Settings, "from_env", lambda *_: settings)
+    monkeypatch.setattr(cli, "configure_logging", lambda *_: None)
+    monkeypatch.setattr(cli.CallbackClient, "fetch_envelope", lambda *_: payload())
+    monkeypatch.setattr(cli, "create_storage", lambda *_: storage)
+    monkeypatch.setattr(runtime, "JobRunner", Runner)
+    before = signal.getsignal(signal.SIGTERM)
+    try:
+        assert cli.main(["--job-id", "job-1"]) == 0
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert seen == [False, True]
+
+
+def http_error(status: int):
+    def opener(request, timeout):
+        opener.calls += 1
+        raise urllib.error.HTTPError(request.full_url, status, "no", {}, io.BytesIO(b"{}"))
+    opener.calls = 0
+    return opener
+
+
+@pytest.mark.parametrize(("status", "exit_code", "tries"), [(409, 0, 1), (404, 1, 1), (502, 1, 4)])
+def test_a_repeated_delivery_ends_quietly_and_other_refusals_do_not(monkeypatch, settings, status, exit_code, tries) -> None:
+    from shade_worker import __main__ as cli
+
+    opener = http_error(status)
+    monkeypatch.setattr(cli.Settings, "from_env", lambda *_: settings)
+    monkeypatch.setattr(cli, "configure_logging", lambda *_: None)
+    monkeypatch.setattr(cli, "CallbackClient", lambda *args: CallbackClient(*args, opener=opener, sleep=lambda _: None))
+    monkeypatch.setattr(cli, "create_storage", lambda *_: pytest.fail("ran"))
+    assert cli.main(["--job-id", "job-1"]) == exit_code
+    assert opener.calls == tries
 
 
 def runner(settings, storage, process, callbacks=None, **more) -> tuple[JobRunner, FakeCallbacks]:

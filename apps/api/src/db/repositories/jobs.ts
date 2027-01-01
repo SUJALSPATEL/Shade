@@ -278,6 +278,10 @@ export async function findExpiredLeases(limit: number): Promise<Array<{ id: stri
   return result.rows;
 }
 
+export async function jobExists(jobId: string): Promise<boolean> {
+  return (await query('SELECT 1 FROM processing_jobs WHERE id = $1', [jobId])).rowCount === 1;
+}
+
 /** Loads the current durable job payload for a one-shot worker. */
 export async function findJobEnvelope(jobId: string, db: Queryable = { query }): Promise<JobEnvelope | null> {
   const result = await db.query<JobRow & { filename: string; mime_type: string; size_bytes: string; source_key: string | null; source_sha256: string | null; parse_key: string | null }>(

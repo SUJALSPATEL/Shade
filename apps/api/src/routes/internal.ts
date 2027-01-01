@@ -12,7 +12,7 @@ import { errors } from '../http/errors.js';
 import { parseBody } from '../http/validate.js';
 import { completeJob, failJob, heartbeat, resumeRetries, startJob } from '../services/jobs.js';
 import { runMaintenance } from '../services/scheduler.js';
-import { findJobEnvelope } from '../db/repositories/jobs.js';
+import { findJobEnvelope, jobExists } from '../db/repositories/jobs.js';
 import type { AppDeps } from './deps.js';
 
 interface JobParams {
@@ -35,7 +35,11 @@ export async function registerInternalRoutes(app: FastifyInstance, deps: AppDeps
 
     scope.get<JobParams>('/api/internal/jobs/:jobId/envelope', async (request) => {
       const envelope = await findJobEnvelope(request.params.jobId);
-      if (!envelope) throw errors.notFound('Queued job');
+      if (!envelope) {
+        // 409 tells a repeated delivery to stop quietly; 404 is a real mistake.
+        if (await jobExists(request.params.jobId)) throw errors.conflict('This job is not waiting to run.');
+        throw errors.notFound('Job');
+      }
       return envelope;
     });
 

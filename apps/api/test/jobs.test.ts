@@ -86,6 +86,14 @@ test('one-shot worker can load only an authenticated queued envelope', async () 
   assert.equal(loaded.statusCode, 200);
   assert.equal(loaded.json().jobId, jobId);
   assert.equal(loaded.json().attempt, 1);
+
+  // A repeated delivery is told apart from a job that never existed.
+  await worker.start(jobId);
+  const load = (id: string) => app.inject({
+    method: 'GET', url: `/api/internal/jobs/${id}/envelope`, headers: { 'x-worker-token': 'test-worker-token' },
+  });
+  assert.equal((await load(jobId)).statusCode, 409);
+  assert.equal((await load('job_missing')).statusCode, 404);
 });
 
 test('a retryable failure backs off, then runs again under a new attempt', async () => {

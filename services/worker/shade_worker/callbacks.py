@@ -45,23 +45,15 @@ class CallbackClient:
         self._sleep = sleep
 
     def fetch_envelope(self, job_id: str) -> str:
-        """Load a one-shot job envelope from the authenticated API."""
-        request = urllib.request.Request(
-            f"{self.api_url}/api/internal/jobs/{job_id}/envelope", method="GET",
-            headers={"X-Worker-Token": self.token},
-        )
-        try:
-            with self._open(request, timeout=TIMEOUT_SECONDS) as response:
-                raw = response.read()
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise CallbackError(f"Could not load job envelope: {exc}") from exc
-        try:
-            value = json.loads(raw)
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise CallbackError("Job envelope response was malformed JSON") from exc
-        if not isinstance(value, dict) or value.get("jobId") != job_id:
+        """Load a one-shot job's envelope. LeaseLost means it is running already or finished."""
+        value = self._request("GET", f"jobs/{job_id}/envelope", None)
+        if value.get("jobId") != job_id:
             raise CallbackError("Job envelope response did not match the requested job")
         return json.dumps(value)
+
+    def maintenance_tick(self, *, attempts: int, timeout: float) -> None:
+        """Ask the API to recover lost jobs, send due ones and clean up."""
+        self._request("POST", "maintenance/tick", {}, attempts=attempts, timeout=timeout)
 
     def start(self, job_id: str, attempt: int) -> int | None:
         """Claim the job. Returns the lease in seconds, or None if not ours to run."""
@@ -83,34 +75,39 @@ class CallbackClient:
         self._post(job_id, "fail", attempt, {"error": to_wire(error)})
 
     def _post(self, job_id: str, action: str, attempt: int, payload: dict[str, Any], *, attempts: int = ATTEMPTS) -> dict[str, Any]:
-        body = json.dumps({**payload, "attempt": attempt}).encode()
+        return self._request("POST", f"jobs/{job_id}/{action}", {**payload, "attempt": attempt}, attempts=attempts)
+
+    def _request(
+        self, method: str, path: str, payload: dict[str, Any] | None, *, attempts: int = ATTEMPTS, timeout: float = TIMEOUT_SECONDS,
+    ) -> dict[str, Any]:
+        body = None if payload is None else json.dumps(payload).encode()
         last: Exception | None = None
         for number in range(attempts):
             if number:
                 self._sleep(min(8.0, 0.5 * 2**number) * random.uniform(0.7, 1.3))
             request = urllib.request.Request(  # noqa: S310 - operator-configured URL
-                f"{self.api_url}/api/internal/jobs/{job_id}/{action}", data=body, method="POST",
+                f"{self.api_url}/api/internal/{path}", data=body, method=method,
                 headers={"Content-Type": "application/json", "X-Worker-Token": self.token},
             )
             try:
-                with self._open(request, timeout=TIMEOUT_SECONDS) as response:
+                with self._open(request, timeout=timeout) as response:
                     raw = response.read()
                 try:
                     reply = json.loads(raw) if raw else {}
                 except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                    last = CallbackError(f"{action} returned malformed JSON: {type(exc).__name__}")
+                    last = CallbackError(f"{path} returned malformed JSON: {type(exc).__name__}")
                     continue
                 if not isinstance(reply, dict):
-                    last = CallbackError(f"{action} returned an invalid response shape")
+                    last = CallbackError(f"{path} returned an invalid response shape")
                     continue
                 return reply
             except urllib.error.HTTPError as exc:
                 if exc.code == 409:
-                    raise LeaseLost(f"{action} refused: this attempt no longer owns {job_id}") from exc
+                    raise LeaseLost(f"{path} refused: the job is not this attempt's to run") from exc
                 if exc.code < 500 and exc.code not in (408, 425, 429):
-                    raise CallbackError(f"{action} rejected with HTTP {exc.code}") from exc
+                    raise CallbackError(f"{path} rejected with HTTP {exc.code}") from exc
                 last = exc
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
                 last = exc
-            logger.warning("callback.retry action=%s job_id=%s try=%d error=%s", action, job_id, number + 1, last)
-        raise CallbackError(f"{action} failed after {attempts} attempts: {last}")
+            logger.warning("callback.retry path=%s try=%d error=%s", path, number + 1, last)
+        raise CallbackError(f"{path} failed after {attempts} attempts: {last}")
