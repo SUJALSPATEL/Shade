@@ -21,7 +21,7 @@ Open http://localhost:3000. The first build takes a few minutes. To check the in
 
 ## Develop
 
-Needs Node 20 or later, Python 3.12 and Docker.
+Needs Node 22 or later, Python 3.12 and Docker.
 
 ```sh
 cp .env.example .env
@@ -81,9 +81,10 @@ TEST_DATABASE_URL=postgres://shade:shade@localhost:5432/shade_test npm test
 npm run worker:test                  # in the virtual environment
 npm run bench:parse                  # accuracy of the parse engine
 npm run bench:split                  # accuracy of Split
+npm run test:modal                   # the hosted setup, with stand-ins for Modal and the bucket
 ```
 
-The API tests need a disposable database: create `shade_test`, then run `npm run db:migrate` with `DATABASE_URL` pointing at it.
+The API tests and `test:modal` need a disposable database: create `shade_test`, then run `npm run db:migrate` with `DATABASE_URL` pointing at it.
 
 ## Layout
 
@@ -100,6 +101,7 @@ sdks/python         Python SDK
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md) and [decisions](docs/decisions)
-- [Deployment](docs/DEPLOYMENT.md) and [production readiness](docs/PRODUCTION_READINESS.md)
+- [Deploy on Vercel, Railway, Modal and Neon](docs/DEPLOY_MODAL_RAILWAY.md), or [elsewhere](docs/DEPLOYMENT.md)
+- [Production readiness](docs/PRODUCTION_READINESS.md)
 - [Quality benchmarks](docs/QUALITY_BENCHMARKS.md)
 - [Comparison with LandingAI ADE](docs/FEATURE_PARITY.md) and [roadmap](docs/ENGINEERING_ROADMAP.md)

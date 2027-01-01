@@ -20,7 +20,7 @@ Checked end to end against a real database, queue, worker and browser.
 - **Extract and Classify.** Complete, with evidence checks, but only ever run against stand-in models. No provider key was available.
 - **Anthropic refusal fallback.** Requests ask Anthropic to fall back to another model when a safety classifier declines (`fallbacks: "default"`). Untested live.
 - **S3.** Tested against a local S3-compatible server, not against a hosted bucket.
-- **Production deployment.** Never done.
+- **Modal, Railway and Vercel.** The [hosted setup](DEPLOY_MODAL_RAILWAY.md) is tested with stand-ins for Modal and the bucket. It has not been deployed.
 
 ## Known defects and limits
 

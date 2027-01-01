@@ -16,6 +16,8 @@ MCP     ─┘     │  ▲   └───▶ file storage uploads and results (
 - **PostgreSQL** is the record of what exists and what state it is in. It never holds file contents.
 - **Redis** only wakes workers and shares rate limits. If it loses everything, the API sends the jobs again.
 
+The drawing shows the setup with a worker that runs all the time. In the [hosted setup](DEPLOY_MODAL_RAILWAY.md) the API starts one Modal function per job instead (`QUEUE_DRIVER=modal`). There is no Redis and no timer: Modal calls the API's maintenance endpoint when a retry is due, and every hour. The worker program, the job rules and the reports are the same.
+
 ## Life of a document
 
 1. `POST /api/uploads/presign` reserves an upload and returns a signed URL, valid for 15 minutes.
