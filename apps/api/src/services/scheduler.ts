@@ -7,7 +7,7 @@ import { releaseAccountStorageReservation } from '../db/repositories/storage-usa
 import { withTransaction } from '../db/client.js';
 import type { JobDispatcher } from '../queue/dispatcher.js';
 import { getStorage } from '../storage/index.js';
-import { dispatchDue, recoverExpiredLeases } from './jobs.js';
+import { dispatchDue, recoverExpiredLeases, scheduleNextRetry } from './jobs.js';
 import { deleteDocument, sweepSources } from './sources.js';
 
 export interface TickReport {
@@ -50,6 +50,7 @@ export async function runMaintenance(
     dispatched: await step('dispatch', () => dispatchDue(dispatcher)),
     failedSteps,
   };
+  await step('schedule', () => scheduleNextRetry(dispatcher));
   if (options.housekeeping) {
     report.sourcesDeleted = await step('sources', () => sweepSources());
     report.uploadsDeleted = await step('uploads', async () => {

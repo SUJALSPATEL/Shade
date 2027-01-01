@@ -16,7 +16,7 @@ Nothing is deployed yet. The images are built, started together and tested in CI
 
 **API**: any container platform that keeps at least one instance running, for the scheduler. If it scales to zero, set `SCHEDULER_INTERVAL_SECONDS=0` and call `POST /api/internal/maintenance/tick` with the `x-worker-token` header every minute from a cron job.
 
-**Worker**: needs CPU all the time, not only during requests. On Google Cloud that means a Cloud Run worker pool (manual scaling by default), not a Cloud Run service. Fly.io machines, ECS services and plain virtual machines fit too. Give it at least 15 seconds between SIGTERM and SIGKILL if you can; with Cloud Run's 10 seconds, keep the grace period at its default of 8.
+**Worker**: needs CPU all the time, not only during requests. Any platform that keeps a container running fits. Give it at least 15 seconds between SIGTERM and SIGKILL.
 
 **Web**: a container, or Vercel. It never handles files. `API_PROXY_TARGET` and `NEXT_PUBLIC_API_BASE_URL` are fixed when it is built.
 

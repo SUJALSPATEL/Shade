@@ -22,7 +22,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="shade_worker", description="Shade document-processing worker.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--once", action="store_true", help="take at most one job from the queue, then exit")
-    mode.add_argument("--job-id", help="load and process one durable API job, then exit (Cloud Run Job mode)")
+    mode.add_argument("--job-id", help="load and process one durable API job, then exit")
     mode.add_argument("--stdin", action="store_true", help="run the job envelope given on standard input (no Redis)")
     mode.add_argument("--check", action="store_true", help="check configuration, Redis and storage, then exit")
     parser.add_argument("--version", action="version", version=f"shade-worker {__version__}")

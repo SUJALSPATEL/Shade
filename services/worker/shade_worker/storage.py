@@ -147,7 +147,7 @@ class LocalStorage:
 
 
 class S3Storage:
-    """Any S3-compatible store: AWS, Cloudflare R2, MinIO, or GCS with HMAC keys."""
+    """Any S3-compatible store: Railway Buckets, AWS, Cloudflare R2 or MinIO."""
 
     def __init__(self, settings: Settings) -> None:
         import boto3

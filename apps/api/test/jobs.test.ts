@@ -1,21 +1,27 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { Client, COMPLETION, FakeWorker, startApp, type FakeDispatcher } from './helpers.js';
+import { Client, COMPLETION, FakeWorker, ownDatabase, startApp, type FakeDispatcher } from './helpers.js';
 import type { FastifyInstance } from 'fastify';
 
 let app: FastifyInstance;
 let dispatcher: FakeDispatcher;
 let close: () => Promise<void>;
+let drop: () => Promise<void>;
 let owner: Client;
 let worker: FakeWorker;
 
 before(async () => {
+  // Another suite's maintenance run would send the jobs this one leaves due.
+  ({ drop } = await ownDatabase());
   ({ app, dispatcher, close } = await startApp());
   owner = new Client(app);
   await owner.register();
   worker = new FakeWorker(app);
 });
-after(() => close());
+after(async () => {
+  await close();
+  await drop();
+});
 
 const sql = async (text: string, values: unknown[] = []) => (await import('../src/db/client.js')).query(text, values);
 const jobs = () => import('../src/services/jobs.js');

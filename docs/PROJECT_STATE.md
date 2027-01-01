@@ -19,7 +19,7 @@ Checked end to end against a real database, queue, worker and browser.
 
 - **Extract and Classify.** Complete, with evidence checks, but only ever run against stand-in models. No provider key was available.
 - **Anthropic refusal fallback.** Requests ask Anthropic to fall back to another model when a safety classifier declines (`fallbacks: "default"`). Untested live.
-- **S3.** Tested against a local S3-compatible server, not against AWS, R2 or GCS.
+- **S3.** Tested against a local S3-compatible server, not against a hosted bucket.
 - **Production deployment.** Never done.
 
 ## Known defects and limits

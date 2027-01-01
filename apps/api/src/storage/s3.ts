@@ -24,8 +24,8 @@ import {
 } from './types.js';
 
 /**
- * S3-compatible storage: AWS S3, Cloudflare R2, MinIO, Google Cloud Storage in
- * interoperability mode. Browsers upload straight to the bucket, which needs a
+ * S3-compatible storage: Railway Buckets, AWS S3, Cloudflare R2, MinIO.
+ * Browsers upload straight to the bucket, which needs a
  * CORS rule allowing PUT from the web origin.
  */
 export class S3Storage implements StorageService {

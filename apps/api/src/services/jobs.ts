@@ -46,6 +46,7 @@ import {
   markJobEnded,
   renewLease,
   requeueJob,
+  secondsUntilNextRetry,
   type JobRow,
 } from '../db/repositories/jobs.js';
 import { consumeAnonymousQuota, refundAnonymousQuota } from '../auth/sessions.js';
@@ -161,11 +162,16 @@ export async function createJobForDocument(input: {
   return job;
 }
 
-/** Best effort: if the queue is down the job stays due and the scheduler sends it. */
+const UNSENT_JOB_RECOVERY_SECONDS = 60;
+
+/** Best effort: if the queue is down the job stays due and maintenance sends it. */
 async function dispatchNow(jobId: string, dispatcher: JobDispatcher): Promise<void> {
   await withTransaction((tx) =>
     dispatchDueJobs({ jobId, limit: 1, includeLost: false }, (envelopes) => dispatcher.send(envelopes), tx),
-  ).catch(() => undefined);
+  ).catch(() => {
+    // Not awaited: the caller should not wait for a second failure.
+    void dispatcher.scheduleRetryRecovery?.(UNSENT_JOB_RECOVERY_SECONDS).catch(() => undefined);
+  });
 }
 
 async function writeSplitResult(job: JobRow, parseKey: string): Promise<{ report: ArtifactReport; chunkCount: number }> {
@@ -448,4 +454,25 @@ export async function dispatchDue(dispatcher: JobDispatcher): Promise<number> {
   return withTransaction((tx) =>
     dispatchDueJobs({ limit: 100, includeLost: true }, (envelopes) => dispatcher.send(envelopes), tx),
   );
+}
+
+/**
+ * Gets requeued jobs moving again: sends the ones that are due and, where the API
+ * runs no timer, arranges one maintenance run for when the next one comes due.
+ */
+export async function resumeRetries(dispatcher: JobDispatcher): Promise<void> {
+  try {
+    await dispatchDue(dispatcher);
+  } finally {
+    await scheduleNextRetry(dispatcher);
+  }
+}
+
+/** Jobs already due are left out: one that cannot be sent must not keep itself being retried for ever. */
+export async function scheduleNextRetry(dispatcher: JobDispatcher): Promise<number> {
+  if (!dispatcher.scheduleRetryRecovery) return 0;
+  const seconds = await secondsUntilNextRetry();
+  if (seconds === null) return 0;
+  await dispatcher.scheduleRetryRecovery(seconds);
+  return 1;
 }

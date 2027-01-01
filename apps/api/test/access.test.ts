@@ -230,7 +230,7 @@ test('housekeeping removes what was abandoned', async () => {
   assert.equal((await sql('SELECT 1 FROM documents WHERE id = $1', [documentId])).rowCount, 0);
 });
 
-test('maintenance reports dispatch failures so Cloud Tasks can retry reconciliation', async () => {
+test('maintenance reports dispatch failures so its caller can try again', async () => {
   dispatcher.down = true;
   try {
     await new Client(app).document({ operation: 'PARSE' });

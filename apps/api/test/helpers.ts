@@ -37,6 +37,27 @@ Object.assign(process.env, {
   MODEL_ACCOUNT_DAILY_LIMIT_USD: '100',
 });
 
+/**
+ * A migrated database of this suite's own, for tests that look at all jobs at
+ * once. Suites run in parallel and share the usual one. Call before startApp.
+ */
+export async function ownDatabase(): Promise<{ url: string; drop(): Promise<void> }> {
+  const { Client: Postgres } = await import('pg');
+  const name = `shade_test_${crypto.randomUUID().replaceAll('-', '')}`;
+  const admin = async (sql: string): Promise<void> => {
+    const client = new Postgres({ connectionString: url });
+    await client.connect();
+    await client.query(sql).finally(() => client.end());
+  };
+  await admin(`CREATE DATABASE ${name}`);
+  const own = new URL(url!);
+  own.pathname = `/${name}`;
+  process.env.DATABASE_URL = own.toString();
+  const { migrate } = await import('../src/db/migrate.js');
+  await migrate();
+  return { url: own.toString(), drop: () => admin(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`) };
+}
+
 /** Remembers what was sent, and can be told to fail. */
 export class FakeDispatcher implements JobDispatcher {
   readonly kind = 'redis' as const;

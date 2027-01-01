@@ -61,12 +61,7 @@ const schema = z.object({
   PGPOOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
 
   REDIS_URL: z.string().default('redis://localhost:6379'),
-  QUEUE_DRIVER: z.enum(['redis', 'inline', 'cloud-run']).default('redis'),
-  GCP_RUN_PROJECT: z.string().default(''),
-  GCP_RUN_REGION: z.string().default('us-east1'),
-  GCP_RUN_JOB: z.string().default(''),
-  GCP_TASKS_LOCATION: z.string().default('us-east1'),
-  GCP_TASKS_QUEUE: z.string().default('shade-retries'),
+  QUEUE_DRIVER: z.enum(['redis', 'inline']).default('redis'),
   SHADE_JOB_QUEUE: z.string().default('shade:jobs'),
 
   STORAGE_DRIVER: z.enum(['local', 's3']).default('local'),
@@ -191,10 +186,6 @@ export const config = {
   redis: {
     url: raw.REDIS_URL,
     driver: raw.QUEUE_DRIVER,
-    cloudRun: {
-      project: raw.GCP_RUN_PROJECT, region: raw.GCP_RUN_REGION, job: raw.GCP_RUN_JOB,
-      tasksLocation: raw.GCP_TASKS_LOCATION, tasksQueue: raw.GCP_TASKS_QUEUE,
-    },
     queueName: raw.SHADE_JOB_QUEUE,
   },
 
@@ -224,9 +215,7 @@ export const config = {
   jobs: {
     maxAttempts: raw.JOB_MAX_ATTEMPTS,
     maxActivePerOwner: raw.MAX_ACTIVE_JOBS,
-    // Cloud Run production is event driven: Cloud Scheduler calls the internal
-    // reconciliation endpoint, so idle instances never poll Neon.
-    schedulerIntervalMs: raw.QUEUE_DRIVER === 'cloud-run' ? 0 : raw.SCHEDULER_INTERVAL_SECONDS * 1000,
+    schedulerIntervalMs: raw.SCHEDULER_INTERVAL_SECONDS * 1000,
   },
   /** How long an uploaded file is kept, in minutes. */
   sourceRetention: {

@@ -259,6 +259,15 @@ export async function dispatchDueJobs(
   return result.rows.length;
 }
 
+/** Whole seconds until the next requeued job comes due, or null when none is waiting. */
+export async function secondsUntilNextRetry(): Promise<number | null> {
+  const result = await query<{ seconds: number | null }>(
+    `SELECT ceil(extract(epoch FROM min(next_attempt_at) - now()))::int AS seconds FROM processing_jobs
+      WHERE status = 'QUEUED' AND dispatched_at IS NULL AND next_attempt_at > now()`,
+  );
+  return result.rows[0]?.seconds ?? null;
+}
+
 export async function findExpiredLeases(limit: number): Promise<Array<{ id: string; attempts: number }>> {
   const result = await query<{ id: string; attempts: number }>(
     `SELECT id, attempts FROM processing_jobs
@@ -269,7 +278,7 @@ export async function findExpiredLeases(limit: number): Promise<Array<{ id: stri
   return result.rows;
 }
 
-/** Loads the current durable job payload for a one-shot Cloud Run execution. */
+/** Loads the current durable job payload for a one-shot worker. */
 export async function findJobEnvelope(jobId: string, db: Queryable = { query }): Promise<JobEnvelope | null> {
   const result = await db.query<JobRow & { filename: string; mime_type: string; size_bytes: string; source_key: string | null; source_sha256: string | null; parse_key: string | null }>(
     `SELECT j.*, d.filename, d.mime_type, d.size_bytes, d.source_sha256,
