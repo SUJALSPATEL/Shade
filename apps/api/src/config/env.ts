@@ -61,8 +61,12 @@ const schema = z.object({
   PGPOOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
 
   REDIS_URL: z.string().default('redis://localhost:6379'),
-  QUEUE_DRIVER: z.enum(['redis', 'inline']).default('redis'),
+  QUEUE_DRIVER: z.enum(['redis', 'inline', 'modal']).default('redis'),
   SHADE_JOB_QUEUE: z.string().default('shade:jobs'),
+  MODAL_TOKEN_ID: z.string().trim().default(''),
+  MODAL_TOKEN_SECRET: z.string().trim().default(''),
+  MODAL_APP_NAME: z.string().trim().min(1).default('shade-worker'),
+  MODAL_ENVIRONMENT: z.string().trim().default(''),
 
   STORAGE_DRIVER: z.enum(['local', 's3']).default('local'),
   STORAGE_LOCAL_ROOT: z.string().default('./.data/storage'),
@@ -98,6 +102,14 @@ const schema = z.object({
   MODEL_OUTPUT_USD_PER_MILLION_TOKENS: z.string().regex(/^(?:0|[1-9]\d{0,10})(?:\.\d{1,6})?$/).default('0'),
   MODEL_GLOBAL_DAILY_LIMIT_USD: z.string().regex(/^(?:0|[1-9]\d{0,10})(?:\.\d{1,6})?$/).default('0'),
   MODEL_ACCOUNT_DAILY_LIMIT_USD: z.string().regex(/^(?:0|[1-9]\d{0,10})(?:\.\d{1,6})?$/).default('0'),
+}).superRefine((env, context) => {
+  if (env.QUEUE_DRIVER !== 'modal') return;
+  for (const name of ['MODAL_TOKEN_ID', 'MODAL_TOKEN_SECRET'] as const) {
+    if (!env[name]) context.addIssue({ code: 'custom', path: [name], message: `${name} is required when QUEUE_DRIVER=modal` });
+  }
+  if (env.STORAGE_DRIVER !== 's3') {
+    context.addIssue({ code: 'custom', path: ['STORAGE_DRIVER'], message: 'must be s3 when QUEUE_DRIVER=modal: Modal cannot read this machine\'s files' });
+  }
 });
 
 function usdToMicros(amount: string): bigint {
@@ -105,8 +117,9 @@ function usdToMicros(amount: string): bigint {
   return BigInt(whole!) * 1_000_000n + BigInt((fraction + '000000').slice(0, 6));
 }
 
-function parseConfig() {
-  const result = schema.safeParse(process.env);
+/** Checks an environment. Exported for tests. */
+export function parseConfig(environment: NodeJS.ProcessEnv = process.env) {
+  const result = schema.safeParse(environment);
   if (!result.success) {
     const lines = result.error.issues.map(
       (issue) => `  • ${issue.path.join('.') || '(root)'}: ${issue.message}`,
@@ -116,6 +129,11 @@ function parseConfig() {
     );
   }
   return result.data;
+}
+
+/** How often the API itself looks for work. 0: never. */
+export function schedulerIntervalMs(env: { QUEUE_DRIVER: string; SCHEDULER_INTERVAL_SECONDS: number }): number {
+  return env.QUEUE_DRIVER === 'modal' ? 0 : env.SCHEDULER_INTERVAL_SECONDS * 1000;
 }
 
 const raw = parseConfig();
@@ -189,6 +207,13 @@ export const config = {
     queueName: raw.SHADE_JOB_QUEUE,
   },
 
+  modal: {
+    tokenId: raw.MODAL_TOKEN_ID,
+    tokenSecret: raw.MODAL_TOKEN_SECRET,
+    appName: raw.MODAL_APP_NAME,
+    environment: raw.MODAL_ENVIRONMENT,
+  },
+
   storage: {
     driver: raw.STORAGE_DRIVER,
     localRoot: isAbsolute(raw.STORAGE_LOCAL_ROOT)
@@ -215,7 +240,9 @@ export const config = {
   jobs: {
     maxAttempts: raw.JOB_MAX_ATTEMPTS,
     maxActivePerOwner: raw.MAX_ACTIVE_JOBS,
-    schedulerIntervalMs: raw.SCHEDULER_INTERVAL_SECONDS * 1000,
+    // With Modal nothing runs while idle: retries ask for a maintenance run when
+    // they come due, and an hourly Modal schedule catches the rest.
+    schedulerIntervalMs: schedulerIntervalMs(raw),
   },
   /** How long an uploaded file is kept, in minutes. */
   sourceRetention: {
